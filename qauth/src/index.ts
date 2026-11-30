@@ -476,7 +476,7 @@ export interface ApiKey {
   createdAt: string;
   expiresAt?: string;
   revokedAt?: string;
-  /** The app whose token minted the key on the organization API; null for keys made in qAuth's Console or Portal. */
+  /** The app whose token minted the key (the organization API) or the personal token (EXA-626); null when made in qAuth's Console or Portal. */
   createdVia?: KeyCreatedVia | null;
 }
 
@@ -522,9 +522,17 @@ export interface TokenChoice {
 export interface NewPersonalToken {
   orgId: string;
   name: string;
-  /** Permission ids from tokens.choices(); only ones the person holds. */
+  /** Permission ids from tokens.choices(); only ones the person holds (from your app: only your own API's). */
   permissions: string[];
+  /** From your app: at most the API's limit (default 90 days); left out, that limit. */
   expiresAt?: string;
+  /**
+   * From your app: the person confirms it's them (403 CONFIRM_NEEDED says which to ask): their password, plus a code from
+   * their authenticator app or by SMS. Not needed from qAuth's own My account.
+   */
+  password?: string;
+  code?: string;
+  phoneCode?: string;
 }
 
 export interface MintedApiKey {
@@ -1091,10 +1099,16 @@ export class PersonClient {
    * personal tokens, checked like an API key and never more than they hold.
    */
   readonly tokens = {
+    /** With your app's token: only the tokens your app made (createdVia). */
     list: (): Promise<Page<ApiKey>> => this.t.list("/v1/me/tokens"),
-    /** Per API: the permissions the person can put in a token for this org. */
+    /** Per API: the permissions the person can put in a token for this org (with your app's token: only your own API's). */
     choices: (orgId: string): Promise<Page<TokenChoice>> => this.t.list("/v1/me/token-choices", { org: orgId }),
-    /** Only from qAuth's own My account (Console, Portal): your app's token gets 403, even right after a sign-in. */
+    /**
+     * Make a personal token. With your app's token (EXA-626): only when your app's personalTokensFromApp setting is on
+     * (else 403), within the platform's freshSignInMinutes of a sign-in to your app (else 403 FRESH_SIGN_IN_REQUIRED), with
+     * the person's confirm step (403 CONFIRM_NEEDED), only your own API's permissions (another API's: 403), ending within
+     * the API's limit; the token names your app (createdVia) and the person is emailed.
+     */
     create: (tk: NewPersonalToken): Promise<MintedApiKey> => this.t.call("POST", "/v1/me/tokens", tk),
     revoke: (tokenId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/v1/me/tokens/${seg(tokenId)}`),
   };
@@ -1397,6 +1411,8 @@ export interface SessionSettings {
   passkeyAddFreshness: "session" | number;
   /** Development only: the add-a-passkey API answers localhost origins of the redirect URIs too (off by default). */
   passkeyAddDevOrigins: boolean;
+  /** The app may create a person's personal tokens for its own API with their token (tokens.create; off by default). */
+  personalTokensFromApp: boolean;
   /** @deprecated Retired with the embedded add-a-passkey page (always false). */
   embedPasskeyPage: boolean;
   /** @deprecated Retired (always false). */
@@ -1419,6 +1435,8 @@ export type OrgSessionSettings = Partial<Pick<SessionSettings, "maxSessions" | "
   skipLastEmail?: boolean;
   /** Only false (stricter). */
   emailCodeSignIn?: boolean;
+  /** Only false (stricter): the app may not create this organization's people's personal tokens. */
+  personalTokensFromApp?: boolean;
   /** "always", or fewer minutes than the app's rule. */
   reverifyOnReuse?: number | "always";
 };

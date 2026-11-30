@@ -430,6 +430,10 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.31.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `tokens.create` takes the person's confirm step
+  (`password`, `code`, `phoneCode`) and works with your app's token when its `personalTokensFromApp` setting is on (only your
+  own API, ending within the API's limit, `createdVia` names your app); `tokens.list`/`revoke` with your app's token reach only
+  the tokens it made. `SessionSettings.personalTokensFromApp` and the organizations' `personalTokensFromApp` (only false).
 - **0.30.0** (2026-11-28): `qauth.as(token, { userAgent, ip })` (`BrowserDetails`, optional) sends the person's browser
   (`X-QAuth-Client-UA`, `X-QAuth-Client-IP`) on every call, for the passkey's name, the notice email, the audit and the
   inline step's limits; never for access (qAuth EXA-640).

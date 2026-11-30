@@ -181,23 +181,24 @@ test("API keys hold permissions; validateKey says what a key may do", async () =
 
 test("personal access tokens: a subset of the person's own permissions", async () => {
   const q = qauth();
-  // minting is qAuth's own My account's only (EXA-489): a product's token is refused, even right after a sign-in
-  for (const tok of ["shop-member-token", seed.freshTokens["shop-member"]]) {
-    await assert.rejects(q.as(tok).tokens.create({ orgId: seed.shop, name: "x", permissions: [seed.permission] }), (e) => e.status === 403 && /qAuth's own My account/.test(e.message));
-  }
-  const me = q.as("shop-member-token");
-  const choices = (await me.tokens.choices(seed.shop)).items;
+  // from an app (EXA-626): a token that isn't fresh is refused; a fresh one needs the person's confirm step
+  await assert.rejects(q.as("shop-member-token").tokens.create({ orgId: seed.shop, name: "x", permissions: [seed.permission], password: "Pass-shop-admin-1!" }), (e) => e.status === 403);
+  const app = q.as(seed.freshTokens["shop-admin"]);
+  await assert.rejects(app.tokens.create({ orgId: seed.shop, name: "x", permissions: [seed.permission] }), (e) => e.status === 403 && e.code === "CONFIRM_NEEDED");
+  const choices = (await app.tokens.choices(seed.shop)).items;
   assert.equal(choices.length, 1);
   assert.deepEqual(choices[0].permissions.map((p) => p.key), ["contacts:read"]);
-  const t = { key: { id: seed.pat.id }, secret: seed.pat.secret }; // made in qAuth's My account (the test server)
-  const check = await q.validateKey(t.secret);
+  const minted = await app.tokens.create({ orgId: seed.shop, name: "CLI", permissions: [seed.permission], password: "Pass-shop-admin-1!" });
+  assert.equal(minted.key.createdVia.clientId, "cid-fresh");
+  assert.ok(minted.key.expiresAt);
+  const check = await q.validateKey(minted.secret);
   assert.equal(check.key.kind, "pat");
   assert.equal(keyMay(check, seed.api, "contacts:read"), true);
-  assert.equal((await me.tokens.list()).items.length, 1);
-  // someone else's token is not theirs to revoke; the owner revokes it
-  await assert.rejects(q.as("shop-admin-token").tokens.revoke(t.key.id), (e) => e.status === 404);
-  await me.tokens.revoke(t.key.id);
-  assert.equal((await q.validateKey(t.secret)).valid, false);
+  // the app lists and revokes only its own: not the one made in My account
+  assert.deepEqual((await app.tokens.list()).items.map((k) => k.id), [minted.key.id]);
+  await assert.rejects(app.tokens.revoke(seed.pat.id), (e) => e.status === 404);
+  await app.tokens.revoke(minted.key.id);
+  assert.equal((await q.validateKey(minted.secret)).valid, false);
 });
 
 test("the org's own roles and who holds them", async () => {
