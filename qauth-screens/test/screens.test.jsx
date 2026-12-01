@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { QAuthScreens, MyAccount, MyTokens, MyDevices, DeviceApproval, OrgMembers, OrgRoles, OrgCompanySignIn, OrgSubOrgs, OrgBranding, ConfirmAction, IdleWarning, createTransport, ScreenError } from "../dist/index.js";
+import { QAuthScreens, MyAccount, MyTokens, MyDevices, DeviceApproval, OrgMembers, OrgRoles, OrgCompanySignIn, OrgSubOrgs, OrgBranding, ConfirmAction, IdleWarning, ResetSecondSteps, createTransport, ScreenError } from "../dist/index.js";
 import { qauthProxy } from "@isdlc.ai/qauth";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -673,5 +673,51 @@ describe("instant sign-out", () => {
     const ac = new AbortController();
     await tr.stream("/v1/me/sessions/s9/events", ac.signal);
     expect(seen).toEqual([["/qauth/v1/me/sessions/s9/events", "text/event-stream", "same-origin"]]);
+  });
+});
+
+describe("resetting a person's second steps", () => {
+  const path = "/v1/orgs/o1/members/u2/second-steps";
+  it("shows what they have, asks before, confirms it's you, and sends the passkeys choice", async () => {
+    const tr = fakeTransport({ [path]: { authenticator: true, phone: false, passkeys: 2, recoveryCodes: 5 } });
+    tr.send = async (m, p, b) => {
+      tr.calls.push([m, p, b]);
+      if (p === path + "/reset" && !b?.password) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "boss@shop.test", password: true, code: false, passkey: false });
+      return { removed: ["authenticator", "recoveryCodes", "passkeys"], sessionsEnded: true, notified: true };
+    };
+    const el = await render(<QAuthScreens transport={tr}><ResetSecondSteps path={path} name="Ann" /></QAuthScreens>);
+    for (const s of ["Sign-in and second steps", "Authenticator app", "Set up", "Made (5 left)", "Lost their phone or authenticator?"]) expect(el.textContent).toContain(s);
+    await act(async () => button(el, "Reset second steps").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const last = () => [...document.querySelectorAll('[role="dialog"]')].pop();
+    let dialog = last();
+    for (const s of ["Reset Ann's second steps?", "their authenticator app", "their phone as a second step", "their recovery codes", "signs them out everywhere", "Also remove their passkeys (2)", "Ann gets an email"]) expect(dialog.textContent).toContain(s);
+    await act(async () => dialog.querySelector('[role="checkbox"], input[type="checkbox"]').click());
+    await act(async () => [...dialog.querySelectorAll("button")].filter((b) => b.textContent === "Reset second steps").pop().click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    dialog = last();
+    expect(dialog.textContent).toContain("Confirm it's you to reset second steps");
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    await act(async () => { const pw = dialog.querySelector('input[type="password"]'); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(tr.calls.filter((c) => c[1] === path + "/reset").pop()[2]).toEqual({ passkeys: true, password: "pw-1" });
+    expect(el.textContent).toContain("Ann's second steps were reset");
+    expect([...document.querySelectorAll('[role="dialog"]')].some((d) => /second steps/.test(d.textContent))).toBe(false);
+  });
+
+  it("not on yourself: no button, a pointer to My account; Arabic too", async () => {
+    const tr = fakeTransport({ [path]: { authenticator: false, phone: false, passkeys: 0, recoveryCodes: 0 } });
+    const el = await render(<QAuthScreens transport={tr}><ResetSecondSteps path={path} name="Me" self /></QAuthScreens>);
+    expect(button(el, "Reset second steps")).toBeUndefined();
+    expect(el.textContent).toContain("change your second steps in My account");
+    const ar = await render(<QAuthScreens transport={tr} locale="ar"><ResetSecondSteps path={path} name="Ann" /></QAuthScreens>);
+    expect(ar.textContent).toContain("إعادة تعيين الخطوات الثانية");
+  });
+
+  it("an organization's people each get the action", async () => {
+    const tr = fakeTransport({ "/v1/orgs/o1/members": [{ id: "u2", login: "ann@shop.test", role: "member", managed: true }], "/v1/orgs/o1/invitations": [], "/v1/orgs/o1/givable-roles": { roles: [] } });
+    const el = await render(<QAuthScreens transport={tr}><OrgMembers orgId="o1" /></QAuthScreens>);
+    expect(button(el, "Reset second steps")).toBeDefined();
   });
 });

@@ -84,6 +84,10 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.14.0** (2026-12-01): `ResetSecondSteps`: an admin resets a person's second steps (the authenticator app, the
+  phone, the recovery codes; passkeys only when ticked) and signs them out everywhere, after "Confirm it's you" when
+  their sign-in isn't recent; qAuth emails the person. A panel with what the person has, or `compact` for a table row.
+  `OrgMembers` offers it on each person (`POST /v1/orgs/{id}/members/{user}/second-steps/reset`, qAuth EXA-742).
 - **0.13.1** (2026-11-27): `RecentActivity` names `passkey.added` (a passkey added on qAuth's page from your app) "Passkey added" (qAuth EXA-625).
 - **0.13.0** (2026-11-26): `MyAccount`'s changes to how the person signs in, from your app's page without a recent
   sign-in, answer 403 `FRESH_SIGN_IN_REQUIRED` (qAuth EXA-489): the screens say so in plain words and offer "Sign in

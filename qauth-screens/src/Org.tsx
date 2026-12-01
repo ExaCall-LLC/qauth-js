@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { ResetSecondSteps } from "./SecondSteps.js";
 import type { MessageKey } from "./i18n.js";
 
 type Role = "admin" | "manager" | "member";
@@ -146,6 +147,7 @@ export function OrgMembers({ orgId }: { orgId: string }) {
         <div style={{ display: "flex", gap: 4 }}>
           <EditRoles base={base} member={r} roles={roles} onDone={(ok) => act(async () => undefined, ok)} />
           <ResetPassword base={base} member={r} onDone={(ok) => act(async () => undefined, ok)} />
+          <ResetSecondSteps compact path={`${base}/members/${encodeURIComponent(r.id)}/second-steps`} name={r.name || r.login} onDone={(ok) => act(async () => undefined, ok)} />
           <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{t("members.remove")}</Button>
         </div>
       ),

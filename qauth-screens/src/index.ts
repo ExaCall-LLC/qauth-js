@@ -9,4 +9,5 @@ export { translator, type Locale, type MessageKey } from "./i18n.js";
 export { MyTokens } from "./Tokens.js";
 export { MyDevices, DeviceApproval } from "./Devices.js";
 export { useConfirm, type ConfirmNeeds, type Proof } from "./shared.js";
+export { ResetSecondSteps, type ResetSecondStepsProps, type SecondStepsStatus, type SecondStepsResetResult } from "./SecondSteps.js";
 export { createPasskey, answerPasskey, decodeOptions, encodeCredential } from "./webauthn.js";
