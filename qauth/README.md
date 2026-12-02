@@ -430,6 +430,8 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.32.0** (2026-12-02): `Proof.emailCode`: after an admin reset of a person's second steps, the first new one also asks
+  for the code `POST /v1/me/confirm/email` sent to their verified email (`CONFIRM_NEEDED`'s `data.emailCheck`; qAuth EXA-765).
 - **0.31.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `tokens.create` takes the person's confirm step
   (`password`, `code`, `phoneCode`) and works with your app's token when its `personalTokensFromApp` setting is on (only your
   own API, ending within the API's limit, `createdVia` names your app); `tokens.list`/`revoke` with your app's token reach only

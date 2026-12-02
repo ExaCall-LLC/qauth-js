@@ -54,8 +54,14 @@ export interface ConfirmNeeds {
   passkey: boolean;
   /** A code by SMS to this (masked) number is asked, with the password. */
   phone?: string;
+  /**
+   * After an admin reset of second steps, the first new one also asks for a
+   * code emailed to this (masked) verified email (a recent sign-in never
+   * stands in for it).
+   */
+  emailCheck?: string;
 }
-export type Proof = { password?: string; code?: string; passkey?: unknown; phoneCode?: string };
+export type Proof = { password?: string; code?: string; passkey?: unknown; phoneCode?: string; emailCode?: string };
 
 /**
  * "Confirm it's you": runs a change, and only when qAuth answers
@@ -74,6 +80,9 @@ export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, tit
   const [code, setCode] = useState("");
   const [phoneCode, setPhoneCode] = useState("");
   const [sentTo, setSentTo] = useState("");
+  const [emailCode, setEmailCode] = useState("");
+  const [emailSentTo, setEmailSentTo] = useState("");
+  const [emailWaived, setEmailWaived] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const confirm = useCallback(<T,>(run: (p?: Proof) => Promise<T>, title?: string): Promise<T | undefined> => {
@@ -84,7 +93,7 @@ export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, tit
       }
       if (!(e instanceof ScreenError) || e.code !== "CONFIRM_NEEDED") throw e;
       return new Promise<T | undefined>((resolve, reject) => {
-        setPassword(""), setCode(""), setPhoneCode(""), setSentTo(""), setErr(null);
+        setPassword(""), setCode(""), setPhoneCode(""), setSentTo(""), setEmailCode(""), setEmailSentTo(""), setEmailWaived(false), setErr(null);
         setState({
           needs: e.data as ConfirmNeeds,
           title,
@@ -128,7 +137,7 @@ export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, tit
     setErr(null);
     try {
       const { options } = await api.send<{ options: unknown }>("POST", "/v1/me/confirm/passkey");
-      await go({ passkey: await answerPasskey(options) });
+      await go({ passkey: await answerPasskey(options), emailCode: emailCode || undefined });
     } catch (e) {
       setErr(e instanceof ScreenError ? e.message : t("passkey.failed"));
     }
@@ -142,22 +151,50 @@ export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, tit
       setErr((e as Error).message);
     }
   };
+  const sendEmail = async () => {
+    setErr(null);
+    try {
+      const r = await api.send<{ codeSentTo?: string; waived?: boolean }>("POST", "/v1/me/confirm/email");
+      if (r.waived) setEmailWaived(true);
+      else setEmailSentTo(r.codeSentTo ?? "");
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   const n = state?.needs;
   // a passkey-only person confirms with the passkey (a password alone would skip their second step)
   const fields = !!n && (!n.passkey || n.code || !passkeysAvailable()) && (n.password || n.code);
-  const ready = !!n && fields && (!n.password || !!password) && (!n.code || !!code) && (!n.phone || !!phoneCode);
+  // the email check after an admin reset (asked alone after a recent sign-in)
+  const email = !!n?.emailCheck && !emailWaived;
+  // nothing asked but the check: Continue sends its code (or, waived, nothing)
+  const onlyCheck = !!n?.emailCheck && !n.password && !n.code && !n.passkey && !n.phone;
+  const button = fields || onlyCheck;
+  const ready = !!n && button && (!fields || ((!n.password || !!password) && (!n.code || !!code) && (!n.phone || !!phoneCode))) && (!email || !!emailCode);
   const dialog = (
     <Dialog open={!!state} onOpenChange={(o) => { if (!o && state) { state.cancel(); setState(null); } }} title={state?.title ?? t("common.confirmTitle")}
-      footer={fields ? <Button variant="primary" onClick={() => void go({ password: password || undefined, code: code || undefined, phoneCode: phoneCode || undefined })} disabled={busy || !ready}>{t("common.continue")}</Button> : null}>
+      footer={button ? <Button variant="primary" onClick={() => void go({ password: password || undefined, code: code || undefined, phoneCode: phoneCode || undefined, emailCode: emailCode || undefined })} disabled={busy || !ready}>{t("common.continue")}</Button> : null}>
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {n ? (
         <div style={{ display: "grid", gap: 12 }}>
           <FormField label={t("common.email")}>
             <TextInput value={n.email} readOnly dir="ltr" />
           </FormField>
+          {email ? (
+            <>
+              <p style={{ margin: 0 }}>{t("confirm.emailWhy")}</p>
+              {emailSentTo ? (
+                <FormField label={t("confirm.emailCode", { email: emailSentTo })}>
+                  <TextInput value={emailCode} onChange={(e) => setEmailCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" dir="ltr" />
+                </FormField>
+              ) : (
+                <div><Button onClick={() => void sendEmail()} disabled={busy}>{t("confirm.sendEmail", { email: n.emailCheck ?? "" })}</Button></div>
+              )}
+              {emailSentTo ? <div><Button variant="ghost" onClick={() => void sendEmail()} disabled={busy}>{t("confirm.again")}</Button></div> : null}
+            </>
+          ) : null}
           {n.passkey && passkeysAvailable() ? (
             <>
-              <div><Button onClick={() => void withPasskey()} disabled={busy}>{t("confirm.usePasskey")}</Button></div>
+              <div><Button onClick={() => void withPasskey()} disabled={busy || (email && !emailCode)}>{t("confirm.usePasskey")}</Button></div>
               {fields ? <p style={{ margin: 0, fontSize: 13, opacity: 0.75 }}>{t("confirm.orBelow")}</p> : null}
             </>
           ) : null}

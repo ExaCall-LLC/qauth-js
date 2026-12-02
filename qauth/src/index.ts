@@ -683,9 +683,11 @@ export interface MySecurity {
 /**
  * The person confirms it's them: their password, plus a code from their
  * authenticator app when they have one (both are needed then). A 403
- * CONFIRM_NEEDED says what is missing (its data: { password, code, passkey }).
+ * CONFIRM_NEEDED says what is missing (its data: { password, code, passkey,
+ * phone, emailCheck }).
  */
-export type Proof = { password?: string; code?: string; /** the code POST /v1/me/confirm/phone sent (a person whose second step is their phone) */ phoneCode?: string };
+export type Proof = { password?: string; code?: string; /** the code POST /v1/me/confirm/phone sent (a person whose second step is their phone) */ phoneCode?: string;
+  /** After an admin reset of second steps, the first new one also asks for the code POST /v1/me/confirm/email sent to the verified email (CONFIRM_NEEDED's data.emailCheck) */ emailCode?: string };
 
 export interface SessionInfo {
   id: string;

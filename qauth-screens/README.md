@@ -84,6 +84,11 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.15.0** (2026-12-02): "Confirm it's you" asks the email check after an admin reset of the person's second steps:
+  the first new second step (authenticator app, phone, passkey, recovery codes) also needs a code emailed to their
+  verified email (`emailCheck` in `CONFIRM_NEEDED`; "Email a code" sends it with `POST /v1/me/confirm/email`; a recent
+  sign-in never stands in for it). English and Arabic (qAuth EXA-765). **Update to 0.15.0:** older screens show
+  that dialog without the code field (an empty confirm step) for a person whose second steps an admin reset.
 - **0.14.0** (2026-12-01): `ResetSecondSteps`: an admin resets a person's second steps (the authenticator app, the
   phone, the recovery codes; passkeys only when ticked) and signs them out everywhere, after "Confirm it's you" when
   their sign-in isn't recent; qAuth emails the person. A panel with what the person has, or `compact` for a table row.

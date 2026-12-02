@@ -16,6 +16,8 @@ export interface SecondStepsResetResult {
   removed: string[];
   sessionsEnded: boolean;
   notified: boolean;
+  /** The person's next second-step set-up first asks for a code sent to their verified email. */
+  emailCheck?: boolean;
 }
 
 export interface ResetSecondStepsProps {

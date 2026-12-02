@@ -304,6 +304,34 @@ describe("screens render", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("after an admin reset, a recent sign-in still asks the code emailed to the person (alone), then goes on", async () => {
+    const tr = fakeTransport({
+      "/v1/me/security": { email: "p@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
+    });
+    tr.send = async (m, p, b) => {
+      tr.calls.push([m, p, b]);
+      if (p === "/v1/me/confirm/email") return { codeSentTo: "p•••@b.test" };
+      if (p === "/v1/me/authenticator" && m === "POST" && !(b && b.emailCode)) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "p@b.test", password: false, code: false, passkey: false, emailCheck: "p•••@b.test" });
+      return { uri: "otpauth://totp/x?secret=A", secret: "A" };
+    };
+    const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
+    await act(async () => button(el, "Set up").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const dialog = () => document.querySelector('[role="dialog"]');
+    expect(dialog().textContent).toContain("reset by an admin");
+    expect([...dialog().querySelectorAll("input")].some((i) => i.type === "password")).toBe(false);
+    await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Email a code to p•••@b.test").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    await act(async () => {
+      const code = [...dialog().querySelectorAll("input")].find((i) => i.inputMode === "numeric"); set.call(code, "246810"); code.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(tr.calls.filter((c) => c[1] === "/v1/me/authenticator").pop()[2]).toEqual({ emailCode: "246810" });
+    expect(dialog()).toBeNull();
+  });
+
   it("someone whose second step is a passkey confirms with it (no password field)", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [{ id: "pk1", name: "Mac" }], passkeysHere: true, offered: { authenticator: true, phone: false } },
