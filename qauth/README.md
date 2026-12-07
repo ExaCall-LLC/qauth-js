@@ -430,6 +430,8 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.33.0** (2026-12-07): `MyOrg.roles` (`MyOrgRole`) and `Effective.viaOwner`: under the new organization model an Owner's computed
+  power is visible to apps: the built-in Admin of every level the organization holds, marked `viaOwner: true` (qAuth EXA-939).
 - **0.32.0** (2026-12-02): `Proof.emailCode`: after an admin reset of a person's second steps, the first new one also asks
   for the code `POST /v1/me/confirm/email` sent to their verified email (`CONFIRM_NEEDED`'s `data.emailCheck`; qAuth EXA-765).
 - **0.31.0** (2026-11-30): personal tokens from your app (qAuth EXA-626): `tokens.create` takes the person's confirm step

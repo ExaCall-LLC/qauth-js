@@ -5,9 +5,20 @@ their account and their organization without ever seeing qAuth:
 
 - `<MyAccount />`: password, authenticator app (QR code), phone (SMS / call), recovery
   codes, where you're signed in (sign out one device, or everywhere);
-- `<OrgMembers orgId />`: people (role, remove) and invitations (invite, resend, withdraw);
+- `<OrgMembers orgId />`: people (role, remove) and invitations (invite, resend, withdraw); with
+  the tenant's new organization model on, also each person's built-in role (Owner, Admin, Member),
+  the Owner rules, Owner changes that wait, and removed Owners' undo links;
 - `<OrgRoles orgId appId />`: an app's roles in the organization (the app's own and the
-  organization's), and who holds which;
+  organization's), and who holds which; with the new model on, **Clone** a role;
+- the new organization model's screens for an organization's Owners and Admins (each shows
+  nothing while the tenant's setting is off): `<OrgWaitingChanges orgId />` (changes that wait:
+  approve or cancel), `<OrgAppAccess orgId />` (who signs in to each app, per person),
+  `<OrgLevels orgId />` (an app's levels, add the next level down, "children follow"),
+  `<OrgUndoLinks orgId />`; `useOrgModel(orgId)` says whether the model is on and the person's role;
+- `<OrgOrphanedKeys orgId />`: keys whose maker left the organization or lost the right that made them possible
+  (new organization model): an Owner adopts or revokes each one;
+- `<OrgApiKeys orgId appId />`: the organization's API keys, for its Owners and Admins: each key as what it allows,
+  a new key from the app's API permissions (a fresh sign-in, "confirm it's you", an end date), revoke;
 - `<OrgCompanySignIn orgId />`: the organization's company sign-in (OpenID Connect);
 - `<ConfirmAction template variables onVerified />`: confirm a sensitive action with a
   one-time code sent to the person's own phone or email (or their authenticator app):
@@ -84,6 +95,22 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.18.0** (2026-12-02): `OrgWaitingChanges` shows a request for a different parent in one app (qAuth EXA-852: "<parent> asks to be your parent in <app>") with **Approve** and **Reject**, and says how it ended (applied, or why not). New `OrgAskToParent({ orgId })`: an Owner or Admin of an organization asks to be the parent of another one in an app, finding it by its exact name; withdraw lists its waiting requests. English and Arabic. New `OrgIdLine({ orgId })` (an organization's id with a Copy button; also on `OrgWaitingChanges`): a lookup by name that meets several organizations of one name asks for the organization's id. Needs the qAuth with `GET /v1/orgs/{id}/app-parent-candidates`.
+- **0.17.0** (2026-12-02): `OrgOrphanedKeys` (an Owner adopts or revokes the keys whose maker left; a key that appoints
+  Owners asks for a recent sign-in, shown as "Sign in again" with `onSignInAgain`) and `OrgApiKeys` (the organization's
+  keys as what they allow, a new key from the app's API permissions, revoke). English and Arabic, right-to-left
+  (qAuth EXA-857). A key with qAuth powers (people, roles, activity) or copied from a role is made in the Console: an
+  app's token never makes those.
+- **0.16.0** (2026-12-02): the new organization model's screens for an organization's own Owners (qAuth EXA-858), shown only
+  while the tenant's setting is on (`GET /v1/orgs/{id}/org-model`; off or unreadable: every screen is as before and the new
+  ones show nothing). `OrgMembers` gains each person's **built-in role** (Owner, Admin, Member; only an Owner changes it),
+  the Owner rules in words (the last Owner can't leave, Owners are told, a change made by a key waits 24 hours), a
+  confirmation before an Owner is removed, a banner for Owner changes that wait, and the undo links of removed Owners.
+  A change that answers "pending" is shown as **waiting**, never as done. New screens: `OrgWaitingChanges` (list, approve,
+  cancel: what qAuth says the person may), `OrgAppAccess` (who signs in to each app, per person), `OrgLevels` (an app's levels,
+  "add the next level down", "children follow"), `OrgUndoLinks`; `OrgRoles` gains **Clone** (`POST /v1/orgs/{id}/roles/{role}/clone`).
+  Also `useOrgModel(orgId)` (with `reload`). An Owner who gives up their own Owner role confirms first and the screens read their role again; an Admin who limits an app they sign in to only because it is open is warned; an undo link a person may not end is disabled with the reason. English and Arabic. **Update to 0.16.0** to use them; qAuth must have the `org-model` and
+  `owner-undo` routes (EXA-858). Older screens keep working.
 - **0.15.0** (2026-12-02): "Confirm it's you" asks the email check after an admin reset of the person's second steps:
   the first new second step (authenticator app, phone, passkey, recovery codes) also needs a code emailed to their
   verified email (`emailCheck` in `CONFIRM_NEEDED`; "Email a code" sends it with `POST /v1/me/confirm/email`; a recent

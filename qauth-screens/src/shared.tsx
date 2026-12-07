@@ -7,10 +7,11 @@ import { answerPasskey, passkeysAvailable } from "./webauthn.js";
 export type Msg = { tone: "success" | "danger"; text: string } | null;
 
 /** Loads a value from the proxy; reload() fetches it again. */
-export function useLoad<T>(path: string | null): { data: T | undefined; error: string | null; loading: boolean; reload: () => void } {
+export function useLoad<T>(path: string | null): { data: T | undefined; error: string | null; status: number | null; loading: boolean; reload: () => void } {
   const { api } = useScreens();
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<number | null>(null); // the refusal's HTTP status, when there is one
   const [loading, setLoading] = useState(true);
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -18,14 +19,14 @@ export function useLoad<T>(path: string | null): { data: T | undefined; error: s
     let live = true;
     setLoading(true);
     api.get<T>(path).then(
-      (d) => live && (setData(d), setError(null), setLoading(false)),
-      (e: Error) => live && (setError(e.message), setLoading(false)),
+      (d) => live && (setData(d), setError(null), setStatus(null), setLoading(false)),
+      (e: Error) => live && (setError(e.message), setStatus(e instanceof ScreenError ? e.status : null), setLoading(false)),
     );
     return () => {
       live = false;
     };
   }, [api, path, n]);
-  return { data, error, loading, reload: useCallback(() => setN((x) => x + 1), []) };
+  return { data, error, status, loading, reload: useCallback(() => setN((x) => x + 1), []) };
 }
 
 export function Section({ title, hint, children }: { title: ReactNode; hint?: ReactNode; children: ReactNode }) {

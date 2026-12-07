@@ -1,9 +1,11 @@
-import { useState } from "react";
-import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
+import { useRef, useState } from "react";
+import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
 import { ResetSecondSteps } from "./SecondSteps.js";
 import type { MessageKey } from "./i18n.js";
+import { BuiltInRoleCell, CloneRoleButton, OrgUndoLinks, OwnerRules, OwnerWaitingBanner, RemoveMemberButton, useMyId, useOrgModel, useSay } from "./OrgModel.js";
+import { isSelfDemotion, isWaiting, roleChangeBlock, type BuiltIn } from "./modelRules.js";
 
 type Role = "admin" | "manager" | "member";
 interface MemberRole {
@@ -19,6 +21,8 @@ interface Member {
   role: Role;
   roles?: MemberRole[];
   managed: boolean;
+  /** owner, admin or member: only with the tenant's new organization model on (EXA-858). */
+  builtInRole?: string;
 }
 /** A role of the organization and whether the signed-in person may give it (qAuth decides). */
 interface GivableRole {
@@ -114,8 +118,15 @@ export function OrgMembers({ orgId }: { orgId: string }) {
   const givable = useLoad<{ roles: GivableRole[] }>(`${base}/givable-roles`);
   const roles = givable.data?.roles ?? [];
   const [msg, setMsg] = useState<Msg>(null);
+  // the new organization model (EXA-858): off, or not known yet, this screen is exactly as it was
+  const model = useOrgModel(orgId);
+  const { words } = useSay();
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const callerRole: BuiltIn | "" = model.role;
   const act = async (fn: () => Promise<unknown>, ok?: string) => {
     setMsg(null);
+    setWaiting(null);
     try {
       await fn();
       if (ok) setMsg({ tone: "success", text: ok });
@@ -124,6 +135,37 @@ export function OrgMembers({ orgId }: { orgId: string }) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
+  const myId = useMyId(model.on);
+  const [selfAsk, setSelfAskState] = useState<{ m: Member; role: BuiltIn } | null>(null);
+  const selfRef = useRef<{ m: Member; role: BuiltIn } | null>(null); // the dialog closes itself before it confirms: the choice is kept here
+  const setSelfAsk = (x: { m: Member; role: BuiltIn } | null) => { setSelfAskState(x); if (x) selfRef.current = x; };
+  // after any Owner or built-in role change the person's own role may have changed: read it again
+  const afterOwnerChange = () => {
+    members.reload(), invites.reload(), model.reload();
+    setVersion((v) => v + 1);
+  };
+  const setBuiltIn = async (m: Member, role: BuiltIn) => {
+    setMsg(null);
+    setWaiting(null);
+    const name = m.name || m.login;
+    try {
+      const out = await api.send("PUT", `${base}/members/${encodeURIComponent(m.id)}/built-in-role`, { role });
+      // 202: the change waits and nothing has changed yet; the body says so (pending)
+      if (isWaiting(out)) setWaiting(t("om.people.roleWaits", { name }));
+      else setMsg({ tone: "success", text: t("om.people.roleDone", { name, role: t(`om.role.${role}` as MessageKey) }) });
+    } catch (e) {
+      setMsg({ tone: "danger", text: words(e) });
+    }
+    afterOwnerChange();
+  };
+  const everyone = members.data ?? [];
+  const builtInCol: UiColumn<Member>[] = model.on
+    ? [{
+        field: "builtInRole",
+        header: t("om.people.colRole"),
+        render: (r) => <BuiltInRoleCell person={r} blocked={roleChangeBlock(everyone, callerRole, r.id)} canSet={callerRole === "owner"} busy={false} onSet={(role) => (isSelfDemotion(myId, r.id, r.builtInRole, role) ? setSelfAsk({ m: r, role }) : void setBuiltIn(r, role))} />,
+      }]
+    : [];
   const cols: UiColumn<Member>[] = [
     { field: "login", header: t("common.email") },
     { field: "name", header: t("common.name"), render: (r) => r.name || "—" },
@@ -139,6 +181,7 @@ export function OrgMembers({ orgId }: { orgId: string }) {
           <Badge tone="warning">{t("roles.none")}</Badge>
         ),
     },
+    ...builtInCol,
     { field: "managed", header: t("members.account"), render: (r) => <Badge tone={r.managed ? "info" : "neutral"}>{r.managed ? t("members.managed") : t("members.personal")}</Badge> },
     {
       field: "id",
@@ -148,7 +191,12 @@ export function OrgMembers({ orgId }: { orgId: string }) {
           <EditRoles base={base} member={r} roles={roles} onDone={(ok) => act(async () => undefined, ok)} />
           <ResetPassword base={base} member={r} onDone={(ok) => act(async () => undefined, ok)} />
           <ResetSecondSteps compact path={`${base}/members/${encodeURIComponent(r.id)}/second-steps`} name={r.name || r.login} onDone={(ok) => act(async () => undefined, ok)} />
-          <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{t("members.remove")}</Button>
+          {model.on ? (
+            <RemoveMemberButton orgId={orgId} person={r} people={everyone} callerRole={callerRole}
+              onDone={(x) => { setMsg(x.msg ?? null); setWaiting(x.waiting ?? null); afterOwnerChange(); }} />
+          ) : (
+            <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{t("members.remove")}</Button>
+          )}
         </div>
       ),
     },
@@ -178,8 +226,10 @@ export function OrgMembers({ orgId }: { orgId: string }) {
   ];
   return (
     <div style={{ display: "grid", gap: 16 }}>
+      {model.on && callerRole === "owner" ? <OwnerWaitingBanner orgId={orgId} version={version} onChange={afterOwnerChange} /> : null}
       <Section title={t("members.title")}>
         <Note msg={msg} />
+        {waiting ? <Alert tone="warning">{waiting}</Alert> : null}
         {members.error ? <Alert tone="danger">{members.error}</Alert> : null}
         <div><Invite base={base} roles={roles} onDone={(email) => act(async () => undefined, t("members.invited", { email }))} /></div>
         {!members.loading && !(members.data ?? []).length ? <EmptyState title={t("common.none")} /> : <Table<Member> data={members.data ?? []} columns={cols} getRowId={(r) => r.id} loading={members.loading} />}
@@ -189,6 +239,10 @@ export function OrgMembers({ orgId }: { orgId: string }) {
           <Table<Invitation> data={pending} columns={icols} getRowId={(i) => i.id} />
         </Section>
       ) : null}
+      <ConfirmDialog open={!!selfAsk} onOpenChange={(o) => !o && setSelfAsk(null)} title={t("om.self.title")} description={t("om.self.body", { role: selfAsk ? t(`om.role.${selfAsk.role}` as MessageKey) : "" })}
+        confirmLabel={t("om.self.confirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = selfRef.current; selfRef.current = null; setSelfAsk(null); if (x) void setBuiltIn(x.m, x.role); }} />
+      {model.on && callerRole === "owner" ? <OwnerRules /> : null}
+      {model.on && callerRole === "owner" ? <OrgUndoLinks orgId={orgId} version={version} /> : null}
     </div>
   );
 }
@@ -291,6 +345,9 @@ export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
   const orgPerms = useLoad<OrgPermission[]>(`${base}/org-permissions`);
   const people = useLoad<PersonRoles[]>(`${base}/app-roles?app=${encodeURIComponent(appId)}`);
   const [msg, setMsg] = useState<Msg>(null);
+  // the new organization model (EXA-858): Owners and Admins may clone a role; off, this screen is as it was
+  const model = useOrgModel(orgId);
+  const mayClone = model.on && (model.role === "owner" || model.role === "admin");
   const permName = (id: string) => perms.data?.find((p) => p.id === id)?.name ?? id;
   const orgPermName = (key: string) => orgPerms.data?.find((p) => p.key === key)?.name ?? key;
   const act = async (fn: () => Promise<unknown>) => {
@@ -314,7 +371,16 @@ export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
         </div>
       ),
     },
-    { field: "id", header: "", render: (r) => (r.orgId ? <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/roles/${encodeURIComponent(r.id)}`))}>{t("common.remove")}</Button> : null) },
+    {
+      field: "id",
+      header: "",
+      render: (r) => (
+        <div style={{ display: "flex", gap: 4 }}>
+          {mayClone ? <CloneRoleButton orgId={orgId} role={r} perms={perms.data ?? []} onDone={(m) => { setMsg(m); roles.reload(), people.reload(); }} /> : null}
+          {r.orgId ? <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/roles/${encodeURIComponent(r.id)}`))}>{t("common.remove")}</Button> : null}
+        </div>
+      ),
+    },
   ];
   const roleOpts = (roles.data ?? []).map((r) => ({ value: r.id, label: r.name }));
   const pcols: UiColumn<PersonRoles>[] = [

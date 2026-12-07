@@ -45,10 +45,31 @@ export interface Page<T> {
   pagination: Pagination;
 }
 
+/**
+ * One role of the person in an organization (`MyOrg.roles`). `viaOwner`:
+ * held only because they are an Owner (the built-in Admin of a level the
+ * organization holds; computed on every read, never stored).
+ */
+export interface MyOrgRole {
+  id: string;
+  name: string;
+  /** The API's id (absent: an organization role). */
+  app?: string;
+  levelId?: string;
+  viaOwner?: boolean;
+}
+
 export interface MyOrg {
   id: string;
   name: string;
   role: Role;
+  /**
+   * The person's roles here: the ones given to them and, for an Owner under
+   * the new organization model, the built-in Admin of every level the
+   * organization holds in an app, marked `viaOwner: true`. Build contexts
+   * from this (absent from an older qAuth).
+   */
+  roles?: MyOrgRole[];
   /** The parent organization (absent: a top organization). */
   parentOrgId?: string;
   /** Its level name when it is the same in every API it has levels in (each API has its own list: read `levels`). */
@@ -659,6 +680,8 @@ export interface Effective {
   app: string;
   org: string;
   roles: string[];
+  /** The `roles` held only because the person is an Owner (absent from an older qAuth). */
+  viaOwner?: string[];
   permissions: string[];
   orgPermissions?: string[];
 }
