@@ -430,6 +430,9 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.35.0** (2026-12-08): `org(child).deleteFromApp(api?)`: on the new organization model a parent's key deletes a child from one app (levels, roles, parent row and access there go; with no app left it is soft-deleted) (qAuth EXA-1003).
+- **0.34.0** (2026-12-08): `NewOrgSpec.api` and `.level` on create: on the new organization model a child is made in one API (`api`, with a key only its own API;
+  left out, the only API the parent holds levels in) at one `level` (left out: directly below the parent's). Callers that send neither keep working (qAuth EXA-1002).
 - **0.33.0** (2026-12-07): `MyOrg.roles` (`MyOrgRole`) and `Effective.viaOwner`: under the new organization model an Owner's computed
   power is visible to apps: the built-in Admin of every level the organization holds, marked `viaOwner: true` (qAuth EXA-939).
 - **0.32.0** (2026-12-02): `Proof.emailCode`: after an admin reset of a person's second steps, the first new one also asks

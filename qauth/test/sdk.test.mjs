@@ -559,3 +559,8 @@ test("app-page passkeys: STEP_NEEDED keeps the server's ways; the code step then
   // fresh now (the test server has no passkey engine: 503)
   await assert.rejects(pk.begin({ origin }), (e) => e instanceof QAuthError && e.status === 503);
 });
+
+test("deleteFromApp reaches the route (a person who is not the tenant: not found)", async () => {
+  const me = qauth().as("shop-admin-token");
+  await assert.rejects(me.org(seed.shop).deleteFromApp("some-api"), (e) => e instanceof QAuthError && [403, 404, 422].includes(e.status));
+});

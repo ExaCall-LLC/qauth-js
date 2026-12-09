@@ -156,6 +156,13 @@ export interface NewSubOrg {
    * the parent's lowest level that has one below it.
    */
   levels?: Record<string, string[]>;
+  /**
+   * New organization model: the API (id) it is made in. A key can only use its own APIs;
+   * left out, it is the only API the parent holds levels in. Not together with `levels`.
+   */
+  api?: string;
+  /** New organization model: its level in `api`; left out, the level directly below the parent's there. */
+  level?: string;
   /** Its own new account pool (white label); otherwise the parent's. */
   isolatedDirectory?: boolean;
   /** Your own id for it (optional): unique in your tenant, at most 200 characters. */
@@ -985,6 +992,17 @@ export class OrgClient {
    */
   rename(name: string): Promise<Org> {
     return this.t.call("PUT", this.p(), { name });
+  }
+  /**
+   * New organization model: delete this child from one app (API), as its parent
+   * in that app with the parent's key that carries qauth:org:suborgs:delete: its levels, its
+   * people's roles, its parent row and its access there go; its other apps stay.
+   * With no app left it is soft-deleted (the tenant can restore it). `api` left
+   * out: the one app your key is its parent in. Refused (409) while it has
+   * child organizations in that app. Nothing is notified.
+   */
+  deleteFromApp(api?: string): Promise<{ removed: boolean; softDeleted?: boolean; purgeAfter?: string }> {
+    return this.t.call("DELETE", this.p(), undefined, api ? { api } : undefined);
   }
   /**
    * Set your own id for a direct child (`""` clears it): its parent (org.suborgs.manage
