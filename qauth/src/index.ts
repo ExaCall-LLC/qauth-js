@@ -504,6 +504,11 @@ export interface ApiKey {
   createdAt: string;
   expiresAt?: string;
   revokedAt?: string;
+  /** Someone switched the key off by hand (apiKeys.disable): refused on every use until enabled. Apart from pausedAt. */
+  disabledAt?: string;
+  disabledBy?: string;
+  /** Stopped by the system (its organization was suspended, or its maker is gone): resumed or adopted, never enabled. */
+  pausedAt?: string;
   /** The app whose token minted the key (the organization API) or the personal token (EXA-626); null when made in qAuth's Console or Portal. */
   createdVia?: KeyCreatedVia | null;
 }
@@ -513,6 +518,13 @@ export interface KeyCreatedVia {
   appId: string;
   clientId: string;
 }
+
+/** What apiKeys.update changes; a field left out stays. Adding permissions needs the person's confirm (Proof); removing never does. */
+export type UpdateApiKey = {
+  name?: string;
+  /** The key's whole new list of API permission ids (only your own API's). */
+  permissions?: string[];
+} & Proof;
 
 export interface NewApiKey {
   name: string;
@@ -1091,6 +1103,12 @@ export class OrgClient {
     list: (): Promise<Page<ApiKey>> => this.t.list(this.p("/api-keys")),
     create: (k: NewApiKey): Promise<MintedApiKey> => this.t.call("POST", this.p("/api-keys"), k),
     revoke: (keyId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/api-keys/${seg(keyId)}`)),
+    /** Change the name and permissions of a key your app made; removing works on its next use. */
+    update: (keyId: string, u: UpdateApiKey): Promise<ApiKey> => this.t.call("PATCH", this.p(`/api-keys/${seg(keyId)}`), u),
+    /** Switch a key off: refused on every use, secret and permissions kept. */
+    disable: (keyId: string): Promise<ApiKey> => this.t.call("POST", this.p(`/api-keys/${seg(keyId)}/disable`)),
+    /** End a switch-off (never a pause the system made). */
+    enable: (keyId: string): Promise<ApiKey> => this.t.call("POST", this.p(`/api-keys/${seg(keyId)}/enable`)),
   };
 
   /** The org's own roles for one app (built on the app's permissions). */

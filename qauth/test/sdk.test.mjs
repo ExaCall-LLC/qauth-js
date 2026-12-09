@@ -179,6 +179,25 @@ test("API keys hold permissions; validateKey says what a key may do", async () =
   await org.apiKeys.revoke(minted.key.id);
 });
 
+test("API keys: update, disable and enable (EXA-1033)", async () => {
+  const q = qauth();
+  const org = q.as(seed.freshTokens["shop-admin"]).org(seed.shop);
+  const in3 = new Date(Date.now() + 89 * 86400000).toISOString();
+  const minted = await org.apiKeys.create({ name: "Edit me", permissions: [seed.permission], expiresAt: in3, password: "Pass-shop-admin-1!" });
+  const renamed = await org.apiKeys.update(minted.key.id, { name: "Edited" });
+  assert.equal(renamed.name, "Edited");
+  assert.deepEqual(renamed.permissions, [seed.permission]);
+  // removing everything is refused: a key keeps something
+  await assert.rejects(org.apiKeys.update(minted.key.id, { permissions: [] }), (e) => e.status === 422);
+  const off = await org.apiKeys.disable(minted.key.id);
+  assert.ok(off.disabledAt);
+  assert.equal((await q.validateKey(minted.secret)).valid, false);
+  const on = await org.apiKeys.enable(minted.key.id);
+  assert.equal(on.disabledAt, undefined);
+  assert.equal((await q.validateKey(minted.secret)).valid, true);
+  await org.apiKeys.revoke(minted.key.id);
+});
+
 test("personal access tokens: a subset of the person's own permissions", async () => {
   const q = qauth();
   // from an app (EXA-626): a token that isn't fresh is refused; a fresh one needs the person's confirm step
