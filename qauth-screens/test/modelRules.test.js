@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isLastOwner, ownerCount, maySetBuiltIn, roleChangeBlock, removeBlock, isWaiting, canSignIn, signInWhy, mayGiveAccess, mayManageAccess,
-  mayAddLevel, mayChildrenFollow, waitingText, waitingActions, askedBy, heldChanges, heldNotListed, formatHeld, selfLockout, isSelfDemotion, timeLeft, cloneBody, ownerWaiting, roleOf, parentOutcomeKey,
+  mayAddLevel, addLevelOffByApp, levelRows, mayChildrenFollow, waitingText, waitingActions, askedBy, heldChanges, heldNotListed, formatHeld, selfLockout, isSelfDemotion, timeLeft, cloneBody, ownerWaiting, roleOf, parentOutcomeKey,
 } from "../dist/modelRules.js";
 
 const people = (...roles) => roles.map((r, i) => ({ id: `u${i + 1}`, builtInRole: r }));
@@ -67,7 +67,7 @@ describe("app access, levels", () => {
     expect(mayManageAccess("admin")).toBe(true);
   });
   it("adding a level is for Owners and Admins; children follow for Owners only", () => {
-    expect([mayAddLevel("owner"), mayAddLevel("admin"), mayAddLevel("member"), mayAddLevel("")]).toEqual([true, true, false, false]);
+    expect([mayAddLevel(true, true), mayAddLevel(true, undefined), mayAddLevel(true, false), mayAddLevel(false, true), mayAddLevel(undefined, true)]).toEqual([true, true, false, false, false]);
     expect([mayChildrenFollow("owner"), mayChildrenFollow("admin"), mayChildrenFollow("member")]).toEqual([true, false, false]);
   });
 });
@@ -191,5 +191,27 @@ describe("a different parent in one app (EXA-852)", () => {
     expect(parentOutcomeKey("cancelled", "")).toBe("om.par.out.cancelled");
     expect(parentOutcomeKey("cancelled", "org_suspended")).toBe("om.par.out.suspended");
     expect(parentOutcomeKey("cancelled", "org_deleted")).toBe("om.par.out.deletedOrg");
+  });
+});
+
+describe("levels with chains (EXA-1056)", () => {
+  const levels = [{ id: "1", name: "Platform", depth: 0 }, { id: "2", name: "Tenant", depth: 1 }, { id: "3", name: "Company", depth: 2 }];
+  it("a missing add is the app's setting when the person holds the right", () => {
+    expect([addLevelOffByApp(true, false), addLevelOffByApp(false, false), addLevelOffByApp(true, true)]).toEqual([true, false, false]);
+  });
+  it("children also sit on a held level below another held one", () => {
+    const rows = levelRows(levels, "x", [
+      { orgId: "x", name: "ExaCall", parentOrgId: "t", levels: ["Tenant", "Company"] },
+      { orgId: "k", name: "Kid", parentOrgId: "x", levels: ["Company"] },
+    ]);
+    expect(rows[1].state).toEqual({ kind: "mine" });
+    expect(rows[2].state).toEqual({ kind: "mine", children: ["Kid"], childMore: 0 });
+    expect(rows[0].state).toEqual({ kind: "none" });
+  });
+  it("several chains: a level directly below any held level is where children sit", () => {
+    const four = [...levels, { id: "4", name: "Customer", depth: 3 }];
+    const rows = levelRows(four, "y", [{ orgId: "y", name: "Y", levels: ["Platform", "Company"] }]);
+    expect(rows[1].state).toEqual({ kind: "below", children: [], childMore: 0 });
+    expect(rows[3].state).toEqual({ kind: "below", children: [], childMore: 0 });
   });
 });

@@ -3,27 +3,13 @@ import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, 
 import { useScreens } from "./context.js";
 import { Section, useConfirm, useLoad } from "./shared.js";
 import { KEY_DAYS, adoptBodyKey, canCreate, canRevokeHere, daysToPause, errorWordsKey, expiryFromDays, keyState, powerNames } from "./orgKeysRules.js";
-import { ScreenError } from "./transport.js";
+import { EditKeyDialog, SwitchKeyDialog, useWords } from "./KeyEdit.js";
+import { canEdit, switchAction } from "./keyEditRules.js";
 import type { MessageKey } from "./i18n.js";
 
 // Organization keys for an organization's own Owners and Admins (EXA-857):
 // orphaned keys (adopt, revoke) and the keys the organization made (list,
 // create from the app's API permissions, revoke).
-
-/**
- * A failed call in the person's language: qAuth's own sentence is English, so
- * in Arabic (and for a sign-in that is too old, in both) the screens' own
- * words say it; in English a specific sentence from qAuth stays.
- */
-function useWords(): (e: unknown) => string {
-  const { t, locale } = useScreens();
-  return (e) => {
-    const err = e instanceof ScreenError ? e : null;
-    const key = errorWordsKey(err?.status, err?.code);
-    if (key && (locale === "ar" || key === "fresh.body" || key === "okeys.err.signedOut" || !err?.message)) return t(key);
-    return err ? err.message : t("okeys.err.other");
-  };
-}
 
 /** A confirm dialog that runs an action and shows its error in the dialog. */
 function Ask({ trigger, title, body, confirmLabel, onConfirm, variant = "ghost" }: { trigger: ReactNode; title: string; body: string; confirmLabel: string; onConfirm: () => Promise<unknown>; variant?: "primary" | "ghost" }) {
@@ -185,6 +171,8 @@ interface OrgKey {
   effectivePowers?: string[];
   expiresAt?: string;
   revokedAt?: string;
+  /** Switched off by hand (EXA-1083): refused until switched on. */
+  disabledAt?: string;
   pausedAt?: string;
   orphanedAt?: string;
   /** The server says the calling app made this key, so it may revoke it. */
@@ -214,6 +202,9 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
   const keys = useLoad<OrgKey[]>(`${base}/api-keys`);
   const known = useLoad<PowerName[]>(`${base}/org-permissions`);
   const { confirm, dialog } = useConfirm();
+  const appPerms = useLoad<AppPermission[]>(`${base}/apps/${encodeURIComponent(appId)}/permissions`);
+  const [editing, setEditing] = useState<OrgKey | null>(null);
+  const [switching, setSwitching] = useState<OrgKey | null>(null);
   const rows = keys.data ?? [];
   const cols: UiColumn<OrgKey>[] = [
     {
@@ -243,7 +234,7 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
       header: t("okeys.col.status"),
       render: (r) => {
         const st = keyState(r);
-        return <Badge tone={st === "active" ? "success" : st === "paused" || st === "orphaned" ? "warning" : "neutral"}>{t(`okeys.state.${st}` as MessageKey)}</Badge>;
+        return <Badge tone={st === "active" ? "success" : st === "paused" || st === "orphaned" || st === "disabled" ? "warning" : "neutral"}>{t(`okeys.state.${st}` as MessageKey)}</Badge>;
       },
     },
     {
@@ -251,16 +242,20 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
       header: "",
       render: (r) =>
         r.revokedAt ? null : canRevokeHere(r) ? (
-          <Ask
-            trigger={t("okeys.revoke")}
-            title={t("okeys.revokeTitle", { name: r.name })}
-            body={t("okeys.revokeBody")}
-            confirmLabel={t("okeys.revoke")}
-            onConfirm={async () => {
-              const out = await confirm(() => api.send("DELETE", `${base}/api-keys/${encodeURIComponent(r.id)}`));
-              if (out !== undefined) keys.reload();
-            }}
-          />
+          <span style={{ display: "inline-flex", gap: 2, flexWrap: "wrap" }}>
+            {canEdit(r) ? <Button size="sm" variant="ghost" onClick={() => setEditing(r)}>{t("kedit.edit")}</Button> : null}
+            {switchAction(r) ? <Button size="sm" variant="ghost" onClick={() => setSwitching(r)}>{t(switchAction(r) === "disable" ? "kedit.off" : "kedit.on")}</Button> : null}
+            <Ask
+              trigger={t("okeys.revoke")}
+              title={t("okeys.revokeTitle", { name: r.name })}
+              body={t("okeys.revokeBody")}
+              confirmLabel={t("okeys.revoke")}
+              onConfirm={async () => {
+                const out = await confirm(() => api.send("DELETE", `${base}/api-keys/${encodeURIComponent(r.id)}`));
+                if (out !== undefined) keys.reload();
+              }}
+            />
+          </span>
         ) : (
           <span style={{ fontSize: 12, opacity: 0.7 }}>{t("okeys.madeElsewhere")}</span>
         ),
@@ -271,8 +266,43 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
       {keys.error ? <Alert tone="danger">{keys.error}</Alert> : null}
       <div><NewKey base={base} appId={appId} onDone={() => keys.reload()} /></div>
       {!keys.loading && !keys.error && !rows.length ? <EmptyState title={t("okeys.none")} /> : <Table<OrgKey> data={rows} columns={cols} getRowId={(r) => r.id} loading={keys.loading} />}
+      {editing ? (
+        <EditKeyDialog
+          k={editing}
+          url={`${base}/api-keys/${encodeURIComponent(editing.id)}`}
+          label={(id) => (appPerms.data ?? []).find((p) => p.id === id)?.name || (appPerms.data ?? []).find((p) => p.id === id)?.key || ""}
+          picker={(value, onChange) => <PermissionList list={appPerms.data ?? []} value={value} onChange={onChange} />}
+          onClose={() => setEditing(null)}
+          onDone={() => keys.reload()}
+        />
+      ) : null}
+      {switching ? (
+        <SwitchKeyDialog
+          k={switching}
+          disable={switchAction(switching) === "disable"}
+          act={() => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
+          onClose={() => setSwitching(null)}
+          onDone={() => keys.reload()}
+        />
+      ) : null}
       {dialog}
     </Section>
+  );
+}
+
+/** The API permissions a key may be given, as ticks; ones the key has that aren't listed stay as they are. */
+function PermissionList({ list, value, onChange }: { list: AppPermission[]; value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <div style={{ display: "grid", gap: 6 }}>
+      {list.map((p) => (
+        <label key={p.id} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <span style={{ flexShrink: 0, display: "inline-flex" }}>
+            <Checkbox checked={value.includes(p.id)} onCheckedChange={(v) => onChange(v === true ? [...value, p.id] : value.filter((x) => x !== p.id))} aria-label={p.name || p.key} />
+          </span>
+          <span>{p.name || p.key}</span>
+        </label>
+      ))}
+    </div>
   );
 }
 

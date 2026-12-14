@@ -1,0 +1,31 @@
+// A child without adminEmail, and the externalId look-up (EXA-1136), against a fake qAuth fetch.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { QAuth } from "../dist/index.js";
+
+function fake(data) {
+  const q = {
+    calls: [],
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      q.calls.push({ method: init?.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: init?.body ? JSON.parse(init.body) : undefined });
+      return new Response(JSON.stringify({ success: true, status: 200, data, pagination: { page: 1, total_pages: 1 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+  return q;
+}
+
+test("subOrgs.create without adminEmail sends none; byExternalId filters the list", async () => {
+  const q = fake({ org: { id: "c1", name: "Acme" }, adminExisting: false, noAdmin: true });
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q.fetch }).org("p1");
+  const out = await org.subOrgs.create({ name: "Acme", externalId: "x-1" }, { idempotencyKey: "k1" });
+  assert.equal(out.org.id, "c1");
+  assert.deepEqual(q.calls[0], { method: "POST", path: "/v1/orgs/p1/suborgs", query: {}, body: { name: "Acme", externalId: "x-1" } });
+  const q2 = fake([{ id: "c1", externalId: "x 1" }]);
+  const page = await new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q2.fetch }).org("p1").subOrgs.byExternalId("x 1");
+  assert.equal(page.items.length, 1);
+  assert.deepEqual(q2.calls[0], { method: "GET", path: "/v1/orgs/p1/suborgs", query: { externalId: "x 1" }, body: undefined });
+});

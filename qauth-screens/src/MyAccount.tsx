@@ -6,6 +6,7 @@ import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
 import { createPasskey, passkeysAvailable } from "./webauthn.js";
 import { MyTokens } from "./Tokens.js";
 import { RecentActivity } from "./Activity.js";
+import { MyHandovers } from "./MyHandovers.js";
 
 interface Security {
   email: string;
@@ -65,6 +66,7 @@ export function MyAccount({ title, sessions = true, activity = true, tokens = tr
       {heading ? <h2 style={{ margin: 0 }}>{heading}</h2> : null}
       <p style={{ margin: 0, opacity: 0.75 }}>{s.email}</p>
       {children}
+      <MyHandovers />
       {s.companyManaged ? <Alert tone="info">{t("account.company")}</Alert> : <PasswordSection />}
       {s.offered.authenticator || s.authenticator ? <AuthenticatorSection on={s.authenticator} reload={sec.reload} /> : null}
       {s.offered.phone || s.phone ? <PhoneSection phone={s.phone} reload={sec.reload} /> : null}
@@ -321,8 +323,11 @@ function RecoverySection({ left, reload }: { left: number; reload: () => void })
 
 function SessionsSection() {
   const { t, api, locale } = useScreens();
+  const { confirm, dialog } = useConfirm();
   const list = useLoad<Session[]>("/v1/me/sessions");
   const [msg, setMsg] = useState<Msg>(null);
+  // from your app qAuth lists only this app's own sessions, and counts the person's others (EXA-1095)
+  const others = Number(list.meta?.otherSessions ?? 0);
   const end = async (path: string) => {
     try {
       await api.send("DELETE", path);
@@ -331,6 +336,9 @@ function SessionsSection() {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
+  // signing out everywhere asks to confirm it's them (CONFIRM_NEEDED), from your app
+  const endAll = () =>
+    void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", "/v1/me/sessions", p ?? {})), list.reload);
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : undefined);
   const cols: UiColumn<Session>[] = [
     { field: "device", header: t("account.device"), render: (r) => r.device || "—" },
@@ -339,9 +347,11 @@ function SessionsSection() {
   ];
   return (
     <Section title={t("account.sessions")} hint={t("account.endAllHint")}>
+      {dialog}
       <Note msg={msg} />
       <Table<Session> data={list.data ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
-      <div><Button variant="ghost" onClick={() => end("/v1/me/sessions")}>{t("account.endAll")}</Button></div>
+      {others > 0 ? <Alert tone="info">{t("account.otherSessions", { n: others })}</Alert> : null}
+      <div><Button variant="ghost" onClick={endAll}>{t("account.endAll")}</Button></div>
     </Section>
   );
 }

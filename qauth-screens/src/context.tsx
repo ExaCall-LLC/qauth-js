@@ -63,6 +63,7 @@ function plainFresh(api: Transport, t: T): Transport {
   };
   return {
     get: <R,>(path: string) => api.get<R>(path).catch(plain),
+    ...(api.getWithMeta ? { getWithMeta: <R,>(path: string) => api.getWithMeta!<R>(path).catch(plain) } : {}),
     send: <R,>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown) => api.send<R>(method, path, body).catch(plain),
     ...(api.stream ? { stream: api.stream.bind(api) } : {}),
   };

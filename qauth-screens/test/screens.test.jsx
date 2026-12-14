@@ -227,6 +227,40 @@ describe("screens render", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("Sessions from a product's page: counts the person's other apps; signing out everywhere asks to confirm it's them (EXA-1095)", async () => {
+    const tr = fakeTransport({
+      "/v1/me/security": { email: "lina@shop.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
+      "/v1/me/sessions": [{ id: "s1", createdAt: "2026-11-15T10:00:00Z", lastUsed: "2026-11-15T11:00:00Z", device: "Lina's laptop" }],
+      "/v1/me/activity?limit=20": [],
+    });
+    tr.getWithMeta = async (p) => ({ data: await tr.get(p), meta: p === "/v1/me/sessions" ? { otherSessions: 2 } : {} });
+    let asked = 0;
+    tr.send = async (m, p, b) => {
+      tr.calls.push([m, p, b]);
+      if (m === "DELETE" && p === "/v1/me/sessions" && !(b && b.password)) {
+        asked++;
+        throw new ScreenError(403, "CONFIRM_NEEDED", "Confirm it's you to make this change.", { email: "lina@shop.test", password: true, code: false, passkey: false });
+      }
+      return {};
+    };
+    const el = await render(<QAuthScreens transport={tr}><MyAccount activity={false} tokens={false} /></QAuthScreens>);
+    expect(el.textContent).toContain("Lina's laptop");
+    expect(el.textContent).toContain("You're also signed in on 2 other apps and devices.");
+    await act(async () => button(el, "Sign out everywhere").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.textContent).toContain("Confirm it's you");
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    await act(async () => {
+      const pw = [...dialog.querySelectorAll("input")].find((i) => i.type === "password"); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(asked).toBe(1);
+    expect(tr.calls.filter((c) => c[0] === "DELETE" && c[1] === "/v1/me/sessions").pop()[2]).toEqual({ password: "pw-1" });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it("a change from a product's page without a recent sign-in asks to sign in again (FRESH_SIGN_IN_REQUIRED)", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
@@ -349,6 +383,34 @@ describe("screens render", () => {
     expect(dialog.textContent).toContain("Use a passkey");
     expect(dialog.querySelector('input[type="password"]')).toBeNull();
     await act(async () => [...document.querySelectorAll('[role="dialog"] button')].find((b) => /close|✕/i.test(b.textContent) || b.getAttribute("aria-label"))?.click());
+  });
+
+  it("MyDevices from a product's page: counts other apps' devices; signing out across apps asks to confirm it's them (EXA-1095)", async () => {
+    const list = {
+      devices: [
+        { id: "d1", name: "Office laptop", type: "computer", kind: "signin", shared: false, appId: "a1", appName: "Exa IPTV", place: "", lastActiveAt: "2026-11-25T10:00:00Z", current: true },
+        { id: "d2", name: "Living room TV", type: "tv", kind: "code", shared: false, appId: "a1", appName: "Exa IPTV", place: "", lastActiveAt: "2026-11-25T09:00:00Z", current: false },
+      ],
+      otherDevices: 3, apps: [{ id: "a1", name: "Exa IPTV", pairing: false }],
+    };
+    const tr = fakeTransport({ "/v1/me/devices?session=s-mine": list, "/v1/me/devices?app=a1&session=s-mine": list });
+    tr.send = async (m, p, b) => {
+      tr.calls.push([m, p, b]);
+      if (m === "DELETE" && p.startsWith("/v1/me/devices?") && !(b && b.password)) throw new ScreenError(403, "CONFIRM_NEEDED", "Confirm it's you to make this change.", { email: "a@b.test", password: true, code: false, passkey: false });
+      return { count: 1 };
+    };
+    const el = await render(<QAuthScreens transport={tr}><MyDevices session="s-mine" /></QAuthScreens>);
+    expect(el.textContent).toContain("You're also signed in on 3 devices of other apps.");
+    await act(async () => button(el, "Sign out all TVs").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.textContent).toContain("Confirm it's you");
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    await act(async () => { const pw = [...dialog.querySelectorAll("input")].find((i) => i.type === "password"); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(tr.calls.filter((c) => c[0] === "DELETE").pop()[2]).toEqual({ password: "pw-1" });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("MyDevices offers no 'sign out the others' when this device is not known", async () => {

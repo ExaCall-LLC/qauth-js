@@ -19,7 +19,9 @@ export class ScreenError extends Error {
 
 export interface Transport {
   get<T>(path: string): Promise<T>;
-  send<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T>;
+  /** Like get, with the envelope's `meta` beside `data` (e.g. RecordAccess's `meta.giving`). Optional: without it the screens go without meta. */
+  getWithMeta?<T>(path: string): Promise<{ data: T; meta?: Record<string, unknown> }>;
+  send<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T>;
   /**
    * A stream (the session's events, instant sign-out): the raw answer, read
    * as it comes; stopped by the signal. Optional: without it the screens
@@ -30,12 +32,12 @@ export interface Transport {
 
 export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) => fetch(...a)): Transport {
   const base = basePath.replace(/\/+$/, "");
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function callEnv<T>(method: string, path: string, body?: unknown): Promise<{ data: T; meta?: Record<string, unknown> }> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (method !== "GET") headers["x-qauth-request"] = "1";
     if (body !== undefined) headers["content-type"] = "application/json";
     const res = await f(base + path, { method, headers, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body) });
-    let env: { success?: boolean; data?: unknown; error?: { code?: string; message?: string } } = {};
+    let env: { success?: boolean; data?: unknown; meta?: Record<string, unknown>; error?: { code?: string; message?: string } } = {};
     try {
       env = await res.json();
     } catch {
@@ -44,10 +46,12 @@ export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) =>
     if (!res.ok || env.success === false) {
       throw new ScreenError(res.status, env.error?.code ?? "ERROR", env.error?.message ?? `HTTP ${res.status}`, env.data ?? undefined);
     }
-    return env.data as T;
+    return { data: env.data as T, meta: env.meta };
   }
+  const call = async <T,>(method: string, path: string, body?: unknown): Promise<T> => (await callEnv<T>(method, path, body)).data;
   return {
     get: (p) => call("GET", p),
+    getWithMeta: (p) => callEnv("GET", p),
     send: (m, p, b) => call(m, p, b),
     stream: (p, signal) => f(base + p, { method: "GET", headers: { accept: "text/event-stream" }, credentials: "same-origin", signal }),
   };

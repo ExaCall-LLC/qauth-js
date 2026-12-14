@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { EditKeyDialog, SwitchKeyDialog } from "./KeyEdit.js";
+import { canEdit, switchAction } from "./keyEditRules.js";
 
 interface Token {
   id: string;
@@ -12,6 +14,9 @@ interface Token {
   createdAt: string;
   expiresAt?: string;
   revokedAt?: string;
+  /** Switched off by hand (EXA-1083): refused until switched on. */
+  disabledAt?: string;
+  pausedAt?: string;
   lastUsedAt?: string;
 }
 interface Perm {
@@ -169,13 +174,18 @@ function NewToken({ orgs, onDone }: { orgs: MyOrg[]; onDone: () => void }) {
 /**
  * The person's personal access tokens: see and revoke them; make one (a
  * subset of their own permissions) only with canCreate, in qAuth's own My
- * account: qAuth refuses a product's token (EXA-489).
+ * account: qAuth refuses a product's token (EXA-489). Edit (name, permissions,
+ * end date) and switch off / on (EXA-1083) are the same: only with
+ * canEditTokens (default: canCreate); with a product's token qAuth answers 403.
  */
-export function MyTokens({ canCreate = false }: { canCreate?: boolean } = {}) {
+export function MyTokens({ canCreate = false, canEditTokens = canCreate }: { canCreate?: boolean; canEditTokens?: boolean } = {}) {
   const { t, api, locale } = useScreens();
   const list = useLoad<Token[]>("/v1/me/tokens");
   const orgs = useLoad<MyOrg[]>("/v1/me/orgs");
   const [msg, setMsg] = useState<Msg>(null);
+  const [editing, setEditing] = useState<Token | null>(null);
+  const [switching, setSwitching] = useState<Token | null>(null);
+  const choices = useLoad<Choice[]>(editing ? `/v1/me/token-choices?org=${encodeURIComponent(editing.orgId)}` : null);
   const names = Object.fromEntries((orgs.data ?? []).map((o) => [o.id, o.name]));
   const when = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(locale === "ar" ? "ar" : undefined) : t("tokens.exp.none"));
   const revoke = async (id: string) => {
@@ -195,7 +205,16 @@ export function MyTokens({ canCreate = false }: { canCreate?: boolean } = {}) {
       field: "id",
       header: "",
       render: (r) =>
-        r.revokedAt ? <Badge tone="neutral">{t("tokens.revoked")}</Badge> : <Button size="sm" variant="ghost" onClick={() => revoke(r.id)}>{t("tokens.revoke")}</Button>,
+        r.revokedAt ? (
+          <Badge tone="neutral">{t("tokens.revoked")}</Badge>
+        ) : (
+          <span style={{ display: "inline-flex", gap: 2, flexWrap: "wrap", alignItems: "center" }}>
+            {r.disabledAt ? <Badge tone="warning">{t("kedit.state.off")}</Badge> : null}
+            {canEditTokens && canEdit(r) ? <Button size="sm" variant="ghost" onClick={() => setEditing(r)}>{t("kedit.edit")}</Button> : null}
+            {canEditTokens && switchAction(r) ? <Button size="sm" variant="ghost" onClick={() => setSwitching(r)}>{t(switchAction(r) === "disable" ? "kedit.off" : "kedit.on")}</Button> : null}
+            <Button size="sm" variant="ghost" onClick={() => revoke(r.id)}>{t("tokens.revoke")}</Button>
+          </span>
+        ),
     },
   ];
   const rows = list.data ?? [];
@@ -204,6 +223,29 @@ export function MyTokens({ canCreate = false }: { canCreate?: boolean } = {}) {
       <Note msg={msg} />
       {canCreate ? <div><NewToken orgs={orgs.data ?? []} onDone={list.reload} /></div> : <p style={{ margin: 0, fontSize: 13, opacity: 0.75 }}>{t("tokens.ownOnly")}</p>}
       {rows.length ? <Table<Token> data={rows} columns={cols} getRowId={(r) => r.id} loading={list.loading} /> : null}
+      {editing ? (
+        <EditKeyDialog
+          k={editing}
+          url={`/v1/me/tokens/${encodeURIComponent(editing.id)}`}
+          allowNone
+          label={(id) => {
+            const p = (choices.data ?? []).flatMap((c) => c.permissions).find((x) => x.id === id);
+            return p ? p.name || p.key : "";
+          }}
+          picker={(value, onChange) => (choices.loading ? <span>{t("common.loading")}</span> : <Picker choices={choices.data ?? []} value={value} onChange={onChange} />)}
+          onClose={() => setEditing(null)}
+          onDone={list.reload}
+        />
+      ) : null}
+      {switching ? (
+        <SwitchKeyDialog
+          k={switching}
+          disable={switchAction(switching) === "disable"}
+          act={() => api.send("POST", `/v1/me/tokens/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
+          onClose={() => setSwitching(null)}
+          onDone={list.reload}
+        />
+      ) : null}
     </Section>
   );
 }

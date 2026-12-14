@@ -87,6 +87,13 @@ export interface MyOrg {
    * Empty: no levels (everything works as without levels).
    */
   levels: Record<string, LevelRef[]>;
+  /**
+   * The claims each API's mappings pick out of this organization's and the
+   * person's metadata (API id -> claims; JSON types kept). Only for the APIs
+   * the person uses here (they hold a role there) that have mappings with
+   * values (absent otherwise, and from an older qAuth).
+   */
+  claims?: Record<string, Record<string, unknown>>;
 }
 
 /** One level of an API's own list (Operator, Provider, Customer…). */
@@ -102,6 +109,51 @@ export interface NewAdminResult {
   /** An invitation went to the email. */
   invited: boolean;
   invitationId?: string;
+}
+
+/** What happens to the current admins when the new admin first signs in. */
+export type HandoverThen = "remove" | "member";
+
+/** Starts an admin handover (EXA-1100). */
+export interface NewHandover {
+  /** The new admin: an account that exists, or a new one. */
+  email: string;
+  /** Email a new account a link to choose a password. */
+  invite?: boolean;
+  /** `"all"` or empty: every current admin; else one admin's user id. */
+  outgoing?: string;
+  /** `remove`: they leave the organization; `member`: they stay as ordinary members. */
+  then: HandoverThen;
+}
+
+/** One admin handover. `status`: pending (waiting for the new admin's first sign-in), completing, completed, cancelled or expired. */
+export interface Handover {
+  id: string;
+  orgId: string;
+  newUserId: string;
+  newEmail: string;
+  outgoing: string[];
+  outgoingEmails: string[];
+  allAdmins: boolean;
+  then: HandoverThen;
+  status: "awaiting_approval" | "offered" | "pending" | "completing" | "completed" | "cancelled" | "expired";
+  needsAccept?: boolean;
+  acceptedAt?: string;
+  approvedBy?: string;
+  startedBy: string;
+  startedAt: string;
+  expiresAt: string;
+  endedAt?: string;
+  result?: string;
+}
+
+/** The answer to starting a handover (`initialAdminPassword` is shown once). */
+export interface HandoverStarted {
+  handover: Handover;
+  adminExisting: boolean;
+  initialAdminPassword?: string;
+  invited: boolean;
+  warnings?: string[];
 }
 
 /** An organization's levels in each API (API id -> level ids). */
@@ -138,6 +190,10 @@ export interface Org {
   isInternal?: boolean;
   /** One of its levels in some API is internal (derived, in lists). */
   internalByLevel?: boolean;
+  /** How many admins it has (the new model: Owners and Admins); present when you read one organization or list them. */
+  adminCount?: number;
+  /** False is "No admin yet": created by your tenant before its admin was known; the tenant adds the first admin. */
+  hasAdmin?: boolean;
   createdAt: string;
 }
 
@@ -145,14 +201,19 @@ export interface Org {
 export interface NewSubOrg {
   name: string;
   /**
-   * Its first admin: anyone, you or someone of your organization too. An
-   * existing account is added as it is; a new one gets its sign-in details
+   * Its first admin (optional): left out, the child has no admin, no
+   * invitation and no email. Anyone, you or someone of your organization too.
+   * An existing account is added as it is; a new one gets its sign-in details
    * by email (never in the answer to an organization).
    */
-  adminEmail: string;
+  adminEmail?: string;
+  /** The explicit form of leaving `adminEmail` out; not together with an `adminEmail`. */
+  noAdmin?: boolean;
   /**
    * Levels per API (API id -> ids of that API's own levels), each directly
-   * below one of the parent's levels there. Left out: in each API, the level directly below
+   * below one of the parent's levels there (new organization model: or below another level
+   * the child holds, a chain with no gaps whose top sits below the parent's; the parent has
+   * rights over the top only). Left out: in each API, the level directly below
    * the parent's lowest level that has one below it.
    */
   levels?: Record<string, string[]>;
@@ -395,6 +456,9 @@ export interface Invitation {
   expired: boolean;
   invitedBy: string;
   invitedByName?: string;
+  /** The web or mobile app the invitation is sent as (branding, sign-in address, email channel). */
+  fromAppId?: string;
+  appName?: string;
   createdAt: string;
   expiresAt: string;
   acceptedBy?: string;
@@ -524,6 +588,27 @@ export type UpdateApiKey = {
   name?: string;
   /** The key's whole new list of API permission ids (only your own API's). */
   permissions?: string[];
+  /**
+   * A new end date (EXA-1083): earlier always works; later (or `noExpiry`) gives more and needs the confirm (Proof),
+   * stays within the API's limit counted from now for a key your app made, and is refused for a key that already
+   * expired (409 KEY_EXPIRED: make a new one).
+   */
+  expiresAt?: string;
+  /** Take the end date away (not for a key made from an app). */
+  noExpiry?: boolean;
+} & Proof;
+
+/**
+ * What tokens.update changes (EXA-1083); a field left out stays. Taking away (fewer permissions, an earlier end date)
+ * needs no confirm; giving more (a permission, a later end date, `noExpiry`) needs the person's Proof.
+ * Only qAuth's own My account (a Console or Portal session) may call these routes: with a product's access token qAuth
+ * answers 403, so they are for code running inside the Console or Portal, not for a product's backend.
+ */
+export type UpdatePersonalToken = {
+  name?: string;
+  permissions?: string[];
+  expiresAt?: string;
+  noExpiry?: boolean;
 } & Proof;
 
 export interface NewApiKey {
@@ -695,9 +780,103 @@ export interface AuditQuery {
   to?: string;
 }
 
+/** One record, as qAuth stores it. `parent`/`chain`: "type:id" or "organization" (the top). */
+export interface RecordView {
+  type: string;
+  id: string;
+  org: string;
+  parent: string;
+  /** Nearest parent first, ending with "organization". */
+  chain: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Who a record role is for (or a check/lookup is about): a person or an API key. */
+export type RecordSubject = { user: string } | { key: string };
+
+/** When a record role holds: every part given must be met. Missing request context (ip, attrs) fails closed. */
+export interface RecordConditions {
+  /** RFC 3339: not before this instant. */
+  validFrom?: string;
+  /** RFC 3339: not after this instant. */
+  validUntil?: string;
+  /** Allowed weekly windows in a time zone (IANA name); `from`/`to` are "HH:MM". */
+  schedule?: {
+    timeZone: string;
+    windows: { days: ("sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat")[]; from: string; to: string }[];
+  };
+  /** CIDR ranges or single addresses the request must come from. */
+  ipRanges?: string[];
+  /** A CEL expression over the request attributes, e.g. `attrs.amount < 10000`. */
+  rule?: string;
+}
+
+/**
+ * What the request looks like, for conditions: the caller's address and attributes (a rule reads `attrs.<name>`).
+ * Counted only when your backend vouches for it: an organization API key on the call (on a person's call the SDK
+ * adds your `apiKey` as `X-API-Key`). Without a key it is still sent, and the answer says `needs: ["trusted_context"]`.
+ */
+export type RecordContext = { ip?: string; attrs?: Record<string, string | number | boolean> };
+
+/** The `ip=` and `attr.<name>=` query parameters of a context (values as strings; the server parses numbers and booleans). */
+function contextQuery(c?: RecordContext): Record<string, string> {
+  const q: Record<string, string> = {};
+  if (c?.ip) q.ip = c.ip;
+  for (const [k, v] of Object.entries(c?.attrs ?? {})) q[`attr.${k}`] = String(v);
+  return q;
+}
+
+/** One role held on a record. `on`: where it was given ("type:id" or "organization"); `inherited`: from a parent. */
+export interface RecordAccessRow {
+  subject: { type: "user" | "key"; id: string; name: string };
+  role: string;
+  on: string;
+  inherited: boolean;
+  /** When the role holds (as stored). */
+  conditions?: RecordConditions;
+  /** The conditions have run out (e.g. `validUntil` passed): the role no longer applies. */
+  expired?: boolean;
+}
+
+/** A role the caller may give on a record; `within`: the conditions it may be given only inside. */
+export interface RecordMayGive {
+  role: string;
+  within?: RecordConditions;
+}
+
+/** What may be given on a record: the roles its type takes, which of them the caller may give, and whether any. */
+export interface RecordGiving {
+  roles: string[];
+  mayGive: RecordMayGive[];
+  canGive: boolean;
+}
+
+/** One question for `records.check`: may the subject use `permission` on `record` ("type:id")? */
+export interface RecordCheck {
+  permission: string;
+  record: string;
+}
+
+/** The answer to one RecordCheck (same order); `error` e.g. "RECORD_NOT_FOUND". */
+export interface RecordCheckResult {
+  allowed: boolean;
+  error?: string;
+  /** On a false answer caused by missing context: "ip", "attrs" or "attrs.<name>", or "trusted_context" (the context was not vouched for by an org key). */
+  needs?: string[];
+}
+
 export interface Effective {
   app: string;
   org: string;
+  /** Set when asked about a record: its "type:id". */
+  record?: string;
+  /** With `record`: the roles held there or on a parent (`on`). */
+  recordRoles?: { role: string; on: string; conditions?: RecordConditions }[];
+  /** With `record` and a context: permissions that depend on request context not (fully) given: what holds them and what is needed ("ip", "attrs", "attrs.<name>"). */
+  conditional?: { permission: string; on: string; needs: string[] }[];
+  /** false: a grant on the record has dates or a schedule, so the answer may change with the time alone (never kept). */
+  cacheable?: boolean;
   roles: string[];
   /** The `roles` held only because the person is an Owner (absent from an older qAuth). */
   viaOwner?: string[];
@@ -832,7 +1011,14 @@ class Transport {
     private readonly f: typeof fetch,
     private readonly timeoutMs: number,
     private readonly auth: Record<string, string>,
+    /** Headers added only to a call that carries a context (a person's call: the app's org key, so the server trusts ip/attrs). */
+    private readonly contextAuth?: Record<string, string>,
   ) {}
+
+  /** The extra headers for a call with this context: none when it has no ip or attrs. */
+  contextHeaders(c?: RecordContext): Record<string, string> | undefined {
+    return c && (c.ip || Object.keys(c.attrs ?? {}).length) ? this.contextAuth : undefined;
+  }
 
   async call<T>(method: string, path: string, body?: unknown, query?: Query, extra?: Record<string, string>): Promise<T> {
     return (await this.raw(method, path, body, query, extra)).data as T;
@@ -855,10 +1041,15 @@ class Transport {
   }
 
   async list<T>(path: string, query?: Query): Promise<Page<T>> {
+    return (await this.listMeta<T>(path, query)).page;
+  }
+
+  /** Like `list`, also the envelope's `meta` object (empty when absent). */
+  async listMeta<T>(path: string, query?: Query): Promise<{ page: Page<T>; meta: Record<string, unknown> }> {
     const env = await this.raw("GET", path, undefined, query);
     const p = (env.pagination ?? {}) as Partial<Pagination>;
     const pagination = { ...p, totalPages: p.total_pages ?? p.totalPages ?? 0 } as Pagination;
-    return { items: (env.data as T[]) ?? [], pagination };
+    return { page: { items: (env.data as T[]) ?? [], pagination }, meta: (env.meta ?? {}) as Record<string, unknown> };
   }
 
   private async raw(method: string, path: string, body?: unknown, query?: Query, extra?: Record<string, string>): Promise<Record<string, unknown>> {
@@ -910,6 +1101,20 @@ class Transport {
 
 const seg = (s: string) => encodeURIComponent(s);
 
+/** "type:id" into its two path segments; throws on a malformed record. */
+function recordPath(record: string): string {
+  const m = typeof record === "string" ? /^([a-z][a-z0-9_]{0,63}):([A-Za-z0-9_-]{1,128})$/.exec(record) : null;
+  if (!m) throw new Error(`QAuth records: "${record}" is not a record ("type:id", e.g. "project:p_1")`);
+  return `${seg(m[1])}/${seg(m[2])}`;
+}
+
+function recordSubject(s: RecordSubject): { type: "user" | "key"; id: string } {
+  const user = "user" in s ? s.user : undefined;
+  const key = "key" in s ? s.key : undefined;
+  if (!!user === !!key) throw new Error("QAuth records: a subject is { user: id } or { key: id }");
+  return user ? { type: "user", id: user } : { type: "key", id: key as string };
+}
+
 /** One organization, as the signed-in person sees it. */
 export class OrgClient {
   constructor(private readonly t: Transport, readonly id: string) {}
@@ -951,6 +1156,20 @@ export class OrgClient {
     return this.t.call("POST", this.p("/new-admin"), { email });
   }
 
+  /**
+   * Hand the admin role to someone new (signed-in admins only; a key is
+   * refused, 403). The person joins as an ordinary member now and nothing
+   * changes for the current admins until the new admin first signs in; then
+   * the new admin is made an admin first and the outgoing admins leave or
+   * become members. Expires after 7 days; can be cancelled while it waits.
+   */
+  readonly handovers = {
+    start: (h: NewHandover): Promise<HandoverStarted> => this.t.call("POST", this.p("/handovers"), h),
+    /** Newest first; `open` true: only those still waiting. */
+    list: (open = false): Promise<Page<Handover>> => this.t.list(this.p("/handovers"), open ? { status: "open" } : undefined),
+    cancel: (id: string): Promise<Handover> => this.t.call("DELETE", this.p(`/handovers/${seg(id)}`)),
+  };
+
   readonly members = {
     list: (): Promise<Page<Member>> => this.t.list(this.p("/members")),
     add: (m: NewMember): Promise<AddedMember> => this.t.call("POST", this.p("/members"), m),
@@ -987,6 +1206,11 @@ export class OrgClient {
   readonly subOrgs = {
     /** Each child carries `createdAt`. */
     list: (): Promise<Page<Org>> => this.t.list(this.p("/suborgs")),
+    /**
+     * The child with your own id for it (the `externalId` it was created
+     * with): a list of one, or empty. Only what `list` shows you.
+     */
+    byExternalId: (externalId: string): Promise<Page<Org>> => this.t.list(this.p("/suborgs"), { externalId }),
     /**
      * With `idempotencyKey` (one you make per creation, 1 to 255 printable
      * characters) a retry is safe: the same key and request within qAuth's
@@ -1026,7 +1250,8 @@ export class OrgClient {
   }
   /**
    * Set a direct child's levels in one API, from its parent: the same rule as
-   * creating it (each level directly below one of the parent's). Refused when
+   * creating it (each level directly below one of the parent's; new organization
+   * model: or below another level the child holds, a chain). Refused when
    * a child of the child, or someone holding a role of a level taken away,
    * would be left without it (409), and for the child's last level (403).
    */
@@ -1103,12 +1328,70 @@ export class OrgClient {
     list: (): Promise<Page<ApiKey>> => this.t.list(this.p("/api-keys")),
     create: (k: NewApiKey): Promise<MintedApiKey> => this.t.call("POST", this.p("/api-keys"), k),
     revoke: (keyId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/api-keys/${seg(keyId)}`)),
-    /** Change the name and permissions of a key your app made; removing works on its next use. */
+    /** Change the name, permissions and end date of a key your app made; removing works on its next use. */
     update: (keyId: string, u: UpdateApiKey): Promise<ApiKey> => this.t.call("PATCH", this.p(`/api-keys/${seg(keyId)}`), u),
     /** Switch a key off: refused on every use, secret and permissions kept. */
     disable: (keyId: string): Promise<ApiKey> => this.t.call("POST", this.p(`/api-keys/${seg(keyId)}/disable`)),
     /** End a switch-off (never a pause the system made). */
     enable: (keyId: string): Promise<ApiKey> => this.t.call("POST", this.p(`/api-keys/${seg(keyId)}/enable`)),
+  };
+
+  /**
+   * Records: things of your app (workspace, project, ...) in a tree under the
+   * organization, with roles given on one record and inherited below it.
+   * A record is "type:id"; `app` picks the API whose record types apply
+   * (left out: the caller's own, else the only API defining the type).
+   */
+  readonly records = {
+    /** Create the record, or move it under `parent` ("type:id"; left out: directly under the organization). */
+    put: (record: string, o: { parent?: string; app?: string } = {}): Promise<RecordView> =>
+      this.t.call("PUT", this.p(`/records/${recordPath(record)}`), { parent: o.parent ?? "" }, { app: o.app }),
+    get: (record: string, o: { app?: string } = {}): Promise<RecordView> =>
+      this.t.call("GET", this.p(`/records/${recordPath(record)}`), undefined, { app: o.app }),
+    /** Delete the record; with `cascade` its children too. Answers the ids removed ("type:id"), the record first. */
+    delete: (record: string, o: { cascade?: boolean; app?: string } = {}): Promise<{ deleted: string[] }> =>
+      this.t.call("DELETE", this.p(`/records/${recordPath(record)}`), undefined, { cascade: o.cascade ? "true" : undefined, app: o.app }),
+    access: {
+      /** Who holds which role on the record (including those inherited from parents). */
+      list: (record: string, o: { app?: string } = {}): Promise<Page<RecordAccessRow>> =>
+        this.t.list(this.p(`/records/${recordPath(record)}/access`), { app: o.app }),
+      /** `list`, plus what the caller may give on this record (`giving`, from the answer's `meta.giving`; absent from an older qAuth). */
+      listWithGiving: async (record: string, o: { app?: string } = {}): Promise<{ rows: Page<RecordAccessRow>; giving?: RecordGiving }> => {
+        const { page, meta } = await this.t.listMeta<RecordAccessRow>(this.p(`/records/${recordPath(record)}/access`), { app: o.app });
+        return { rows: page, giving: meta.giving as RecordGiving | undefined };
+      },
+      /**
+       * Give the person or key the role (by name) on the record. `created`: false when they already had it.
+       * `conditions` limit when it holds (422 CONDITION_INVALID when malformed; 400 for an unknown field or `{}`):
+       * given again, an object replaces them, `null` removes them, and left out keeps them (`changed` false: nothing changed).
+       * The answer carries them as stored (normalized; the giver's own rule may be ANDed in).
+       */
+      grant: (record: string, subject: RecordSubject, role: string, o: { app?: string; conditions?: RecordConditions | null } = {}): Promise<{ granted: boolean; created: boolean; changed: boolean; conditions?: RecordConditions }> =>
+        this.t.call("PUT", this.p(`/records/${recordPath(record)}/access`), { subject: recordSubject(subject), role, conditions: o.conditions }, { app: o.app }),
+      revoke: (record: string, subject: RecordSubject, role: string, o: { app?: string } = {}): Promise<{ revoked: boolean }> => {
+        const s = recordSubject(subject);
+        return this.t.call("DELETE", this.p(`/records/${recordPath(record)}/access`), undefined, { subjectType: s.type, subjectId: s.id, role, app: o.app });
+      },
+    },
+    /** Many permission questions at once; answers in the same order. With `context`, conditions are judged against it; a false answer for missing context says what in `needs`. `subject` left out: the caller (a person may only ask about themselves). */
+    check: async (checks: RecordCheck[], o: { subject?: RecordSubject; app?: string; context?: RecordContext } = {}): Promise<RecordCheckResult[]> => {
+      for (const c of checks) recordPath(c.record);
+      const body = { subject: o.subject ? recordSubject(o.subject) : undefined, checks, context: o.context };
+      return (await this.t.call<{ results: RecordCheckResult[] }>("POST", this.p("/check"), body, { app: o.app }, this.t.contextHeaders(o.context))).results;
+    },
+    /** The ids of records of `type` where the subject (left out: the caller) has `permission`; page on with `cursor`/`nextCursor`. */
+    lookup: (type: string, o: { permission: string; subject?: RecordSubject; limit?: number; cursor?: string; app?: string; context?: RecordContext }): Promise<{ ids: string[]; nextCursor?: string }> => {
+      recordPath(`${type}:x`);
+      const s = o.subject ? recordSubject(o.subject) : undefined;
+      return this.t.call("GET", this.p(`/records/${seg(type)}`), undefined, {
+        permission: o.permission,
+        subject: s ? `${s.type}:${s.id}` : undefined,
+        limit: o.limit,
+        cursor: o.cursor,
+        app: o.app,
+        ...contextQuery(o.context),
+      }, this.t.contextHeaders(o.context));
+    },
   };
 
   /** The org's own roles for one app (built on the app's permissions). */
@@ -1146,8 +1429,9 @@ export class PersonClient {
     return this.t.list("/v1/me/orgs");
   }
   /** The person's roles and permissions in one app, inside one org. */
-  permissions(q: { app: string; org: string }): Promise<Effective> {
-    return this.t.call("GET", "/v1/me/permissions", undefined, q);
+  permissions(q: { app: string; org: string; record?: string; context?: RecordContext }): Promise<Effective> {
+    const { context, ...rest } = q;
+    return this.t.call("GET", "/v1/me/permissions", undefined, { ...rest, ...contextQuery(context) }, this.t.contextHeaders(context));
   }
   /** One of the person's organizations. */
   org(orgId: string): OrgClient {
@@ -1172,6 +1456,12 @@ export class PersonClient {
      */
     create: (tk: NewPersonalToken): Promise<MintedApiKey> => this.t.call("POST", "/v1/me/tokens", tk),
     revoke: (tokenId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/v1/me/tokens/${seg(tokenId)}`),
+    /** Edit a personal token (EXA-1083). qAuth's own My account only: with a product's token it is 403. */
+    update: (tokenId: string, u: UpdatePersonalToken): Promise<ApiKey> => this.t.call("PATCH", `/v1/me/tokens/${seg(tokenId)}`, u),
+    /** Switch a token off: refused everywhere like a revoked one, secret and end date kept. My account only (403 otherwise). */
+    disable: (tokenId: string): Promise<ApiKey> => this.t.call("POST", `/v1/me/tokens/${seg(tokenId)}/disable`),
+    /** End a switch-off; the end date is as it was. My account only (403 otherwise). */
+    enable: (tokenId: string): Promise<ApiKey> => this.t.call("POST", `/v1/me/tokens/${seg(tokenId)}/enable`),
   };
 
   /**
@@ -1259,10 +1549,23 @@ export class PersonClient {
     /** Ten new single-use codes, shown once (the old ones stop working). Proof needed when codes exist. */
     recoveryCodes: (proof?: Proof): Promise<{ codes: string[] }> => this.t.call("POST", "/v1/me/recovery-codes", proof ?? {}),
     sessions: {
+      /**
+       * The sessions your app signed in (the access token's `client_id`); not the person's others. With a token
+       * that names no client the list is empty. How many others the person has (no detail) is in the answer's
+       * `meta.otherSessions` (`listMeta` on the transport; the ready-made screens show it).
+       */
       list: (): Promise<Page<SessionInfo>> => this.t.list("/v1/me/sessions"),
+      /**
+       * Ends your app's own sign-in on that session (the app's sign-out). Any other session of the person is
+       * 403 `NOT_YOUR_SESSION`: send them to qAuth's `/ui/signout` page to leave every app.
+       */
       end: (sessionId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/v1/me/sessions/${seg(sessionId)}`),
-      /** Signs the person out everywhere, here too: their tokens stop working at once. */
-      endAll: (): Promise<{ removed: boolean; count: number }> => this.t.call("DELETE", "/v1/me/sessions"),
+      /**
+       * Signs the person out everywhere, here too: their tokens stop working at once. From your app the person
+       * confirms it's them first: without a `proof` (or with too little) qAuth answers 403 `CONFIRM_NEEDED` (what to
+       * ask is in `error.data`); ask, then call again with the proof. Or send them to qAuth's `/ui/signout` page.
+       */
+      endAll: (proof?: Proof): Promise<{ removed: boolean; count: number }> => this.t.call("DELETE", "/v1/me/sessions", proof ?? {}),
       /**
        * The session's sign-out rules and time left (sessionId = the ID token's sid). With single sign-on
        * several apps share one sid, each with its own rules: pass your OAuth clientId (required then, unless your access token names it).
@@ -1298,10 +1601,13 @@ export class PersonClient {
       /**
        * Every device of a type (and app). Name your own device so it stays signed in (`session`:
        * your ID token's sid, or `keep`: its device id), or pass `includeCurrent` to sign it out
-       * too; with neither qAuth answers 400 (it never guesses which device is yours).
+       * too; with neither qAuth answers 400 (it never guesses which device is yours). From your app
+       * this reaches across apps, so the person confirms it's them: without a `proof` qAuth answers
+       * 403 `CONFIRM_NEEDED`. `signOut` and `update` work on your app's own devices only (else 403
+       * `NOT_YOUR_SESSION`); `list` shows only your app's devices, the count of the rest is `otherDevices`.
        */
-      signOutAll: (opts: { type?: DeviceType; app?: string; session?: string; keep?: string; includeCurrent?: boolean } = {}): Promise<{ removed: boolean; count: number }> =>
-        this.t.call("DELETE", "/v1/me/devices", undefined, {
+      signOutAll: (opts: { type?: DeviceType; app?: string; session?: string; keep?: string; includeCurrent?: boolean } = {}, proof?: Proof): Promise<{ removed: boolean; count: number }> =>
+        this.t.call("DELETE", "/v1/me/devices", proof ?? {}, {
           type: opts.type, app: opts.app, session: opts.session, keep: opts.keep, includeCurrent: opts.includeCurrent ? "true" : undefined,
         }),
       /**
@@ -1387,6 +1693,8 @@ export interface DeviceList {
   counts?: DeviceCount[];
   /** Apps the person can add a device to. */
   apps: { id: string; name: string; pairing: boolean }[];
+  /** From your app: how many more devices the person has on other apps (not listed, no detail). */
+  otherDevices?: number;
 }
 
 export interface PairingCode {
@@ -1466,7 +1774,9 @@ export interface SessionSettings {
   emailCodeSignIn: boolean;
   /** Emails at a verified domain are not sent to their company sign-in after the first screen. */
   skipCompanyByDomain: boolean;
-  /** When a reused shared sign-in asks a quick check: minutes without activity, always, never, or the tenant's default. */
+  /** When someone is already signed in to another app: `let_in` (reuse the shared sign-in; `reverifyOnReuse` says when they come back), `quick_check` (ask a quick check every time), `full_sign_in` (never reuse it), or "" (not chosen: the tenant's default and `reverifyOnReuse`). */
+  singleSignOn: "" | "let_in" | "quick_check" | "full_sign_in";
+  /** Coming back after being away, under `let_in`: ask a quick check after this many minutes, `never`, or the tenant's default. `always` is no value of it any more: qAuth saves it as `singleSignOn: "quick_check"`. */
   reverifyOnReuse: ReverifyOnReuse;
   /** Adding a passkey from the app's own page (createPasskey): "session" (default) or minutes since the sign-in's second step. */
   passkeyAddFreshness: "session" | number;
@@ -1474,13 +1784,17 @@ export interface SessionSettings {
   passkeyAddDevOrigins: boolean;
   /** The app may create a person's personal tokens for its own API with their token (tokens.create; off by default). */
   personalTokensFromApp: boolean;
+  /** The id of one of your own email channels that carries every email for the app ("" = the default channel). */
+  emailChannel?: string;
+  /** Who invitation and access emails name as the sender (default "person"). */
+  inviterShown?: "person" | "org" | "none";
   /** @deprecated Retired with the embedded add-a-passkey page (always false). */
   embedPasskeyPage: boolean;
   /** @deprecated Retired (always false). */
   embedPasskeyDevOrigins: boolean;
 }
 
-/** Minutes (1 to 1440) without activity in the browser, or "always" | "never" | "default" (the tenant's rule). */
+/** Minutes (1 to 1440) without activity in the browser, or "never" | "default" (the tenant's rule). `"always"` is read for compatibility and saved as `singleSignOn: "quick_check"`. */
 export type ReverifyOnReuse = number | "always" | "never" | "default";
 
 /** An organization's stricter settings for one app (left out = the app's). */
@@ -1498,7 +1812,9 @@ export type OrgSessionSettings = Partial<Pick<SessionSettings, "maxSessions" | "
   emailCodeSignIn?: boolean;
   /** Only false (stricter): the app may not create this organization's people's personal tokens. */
   personalTokensFromApp?: boolean;
-  /** "always", or fewer minutes than the app's rule. */
+  /** Only `"quick_check"` (ask a quick check every time) or `"full_sign_in"` (stricter). */
+  singleSignOn?: "quick_check" | "full_sign_in";
+  /** Fewer minutes than the app's "coming back" rule (`"always"` is saved as `singleSignOn: "quick_check"`). */
   reverifyOnReuse?: number | "always";
 };
 
@@ -1565,6 +1881,13 @@ export function isFreshStepUp(record: StepUp | null, startedAt: Date, withinMs =
 
 export interface KeyCheck {
   valid: boolean;
+  /**
+   * The claims the API's mappings pick out of the key's organization's
+   * metadata (a personal token: and its person's), under the claim names your
+   * tenant chose; JSON types kept. Present (possibly empty) when `validateKey`
+   * named an `app`; absent otherwise.
+   */
+  claims?: Record<string, unknown>;
   /** Set when valid: whose key it is and what it may do. */
   key?: {
     id: string;
@@ -1599,6 +1922,16 @@ export type Who = Identity | string;
 export interface Scope {
   app: string;
   org: string;
+  /** Ask about one record ("type:id"): its roles (own and inherited) and permissions there, kept apart from the org-level answer. */
+  record?: string;
+  /**
+   * With `record`: the request's address and attributes, for the record roles' conditions.
+   * The answer depends on it, so it is never cached (every call asks qAuth).
+   * The server counts ip/attrs only when your backend vouches: with `apiKey` set, the SDK sends it as `X-API-Key`
+   * next to the person's token on a call that carries a context (never otherwise). Without an `apiKey` the context
+   * is sent anyway and the answer says `needs: ["trusted_context"]`.
+   */
+  context?: RecordContext;
 }
 
 export class QAuth {
@@ -1642,6 +1975,28 @@ export class QAuth {
   /** One organization with the `apiKey` you set (machine calls; see `withKey`). */
   org(orgId: string): OrgClient {
     return this.withKey().org(orgId);
+  }
+
+  /**
+   * Records and roles on one record with the `apiKey` you set, the organization first:
+   * `qauth.records.put(orgId, "project:p_1", { parent: "workspace:ws_1" })`. The same calls as
+   * `qauth.org(orgId).records`.
+   */
+  get records() {
+    const r = (orgId: string) => this.org(orgId).records;
+    type R = OrgClient["records"];
+    return {
+      put: (orgId: string, ...a: Parameters<R["put"]>) => r(orgId).put(...a),
+      get: (orgId: string, ...a: Parameters<R["get"]>) => r(orgId).get(...a),
+      delete: (orgId: string, ...a: Parameters<R["delete"]>) => r(orgId).delete(...a),
+      access: {
+        list: (orgId: string, ...a: Parameters<R["access"]["list"]>) => r(orgId).access.list(...a),
+        grant: (orgId: string, ...a: Parameters<R["access"]["grant"]>) => r(orgId).access.grant(...a),
+        revoke: (orgId: string, ...a: Parameters<R["access"]["revoke"]>) => r(orgId).access.revoke(...a),
+      },
+      check: (orgId: string, ...a: Parameters<R["check"]>) => r(orgId).check(...a),
+      lookup: (orgId: string, ...a: Parameters<R["lookup"]>) => r(orgId).lookup(...a),
+    };
   }
 
   /**
@@ -1729,7 +2084,7 @@ export class QAuth {
    */
   as(accessToken: string, browser?: BrowserDetails): PersonClient {
     if (!accessToken) throw new Error("QAuth.as: the person's access token is required");
-    return new PersonClient(new Transport(this.base, this.f, this.timeoutMs, { ...browserHeaders(browser), authorization: `Bearer ${accessToken}` }));
+    return new PersonClient(new Transport(this.base, this.f, this.timeoutMs, { ...browserHeaders(browser), authorization: `Bearer ${accessToken}` }, this.apiKey ? { "x-api-key": this.apiKey } : undefined));
   }
 
   /**
@@ -1740,7 +2095,8 @@ export class QAuth {
    */
   async permissions(who: Who, scope: Scope): Promise<Effective> {
     const { token, key } = await this.whoKey(who);
-    return this.perms.get(`${key}p\n${scope.app}\n${scope.org}`, () => this.as(token).permissions(scope));
+    if (scope.context) return this.as(token).permissions(scope); // depends on the context: not cached
+    return this.perms.get(`${key}p\n${scope.app}\n${scope.org}\n${scope.record ?? ""}`, () => this.as(token).permissions(scope), (e) => e.cacheable !== false);
   }
 
   /**
@@ -1761,7 +2117,9 @@ export class QAuth {
   /** The person's organizations (with their role in each), cached like permissions. */
   async orgs(who: Who): Promise<MyOrg[]> {
     const { token, key } = await this.whoKey(who);
-    return this.orgLists.get(`${key}o\n`, async () => (await this.as(token).orgs()).items);
+    const orgs = await this.orgLists.get(`${key}o\n`, async () => (await this.as(token).orgs()).items);
+    // answers are shared through the cache: hand out a copy of the claims
+    return orgs.map((o) => (o.claims ? { ...o, claims: structuredClone(o.claims) } : o));
   }
 
   /**
@@ -1797,7 +2155,9 @@ export class QAuth {
    */
   async validateKey(apiKey: string, opts: { app?: string } = {}): Promise<KeyCheck> {
     if (!apiKey) return { valid: false };
-    return this.keys.get(`${await sha256(apiKey)}\n${opts.app ?? ""}`, () => this.checkKey(apiKey, opts));
+    const check = await this.keys.get(`${await sha256(apiKey)}\n${opts.app ?? ""}`, () => this.checkKey(apiKey, opts));
+    // answers are shared through the cache: hand out a copy of the claims
+    return check.claims ? { ...check, claims: structuredClone(check.claims) } : check;
   }
 
   /** Drop every cached validateKey answer (e.g. right after you revoked a key). */
@@ -1838,7 +2198,11 @@ async function sha256(s: string): Promise<string> {
 }
 
 export { qauthProxy, type ProxyOptions } from "./proxy.js";
-export { Verifier, bearerToken, errorResponse, identityOf, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
+export { createBff, Bff, safeReturnTo, type BffOptions, type BffSession, type BffProfile } from "./bff.js";
+export { MemorySessionStore, type SessionStore } from "./bff-store.js";
+export { type ForwardOptions, type Upstream } from "./bff-forward.js";
+export { toNodeHandler } from "./bff-node.js";
+export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
 export { TokenErrorCode, parseRetryAfter } from "./errors.js";
 export { startDeviceSignIn, pollDeviceToken, pairDevice, type DeviceSignIn, type DeviceSignInOptions, type DeviceTokens } from "./device.js";
 export {

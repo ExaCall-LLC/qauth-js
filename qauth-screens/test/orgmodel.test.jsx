@@ -203,8 +203,8 @@ describe("Waiting changes, app access and levels (EXA-858)", () => {
   });
 
   it("levels: the next level down by name, children follow for Owners only, Arabic reads right to left", async () => {
-    const lv = { apps: [{ appId: "a1", appName: "Voice", levels: ["Reseller"], parentName: "ExaCall", childrenFollow: false, nextLevel: "Customer" }, { appId: "a2", appName: "Chat", levels: ["Customer"], childrenFollow: true }] };
-    const tr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "owner" }, [`${base}/levels`]: lv });
+    const lv = { apps: [{ appId: "a1", appName: "Voice", levels: ["Reseller"], parentName: "ExaCall", childrenFollow: false, nextLevel: "Customer", lowerLevelsApply: true }, { appId: "a2", appName: "Chat", levels: ["Customer"], childrenFollow: true, lowerLevelsApply: true }] };
+    const tr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "owner", canAddLevel: true }, [`${base}/levels`]: lv });
     const el = await render(<QAuthScreens transport={tr}><OrgLevels orgId="o1" /></QAuthScreens>);
     expect(el.textContent).toContain("Parent: ExaCall");
     expect(el.textContent).toContain("Add the level Customer");
@@ -213,7 +213,7 @@ describe("Waiting changes, app access and levels (EXA-858)", () => {
     await wait();
     expect(tr.calls.find((c) => c[0] === "POST")).toEqual(["POST", `${base}/levels/a1/add`, {}]);
 
-    const adminTr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "admin" }, [`${base}/levels`]: lv });
+    const adminTr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "admin", canAddLevel: true }, [`${base}/levels`]: lv });
     const el2 = await render(<QAuthScreens transport={adminTr}><OrgLevels orgId="o1" /></QAuthScreens>);
     expect(el2.textContent).toContain("Only this organization's Owners turn \"children follow\" on or off.");
     expect(buttons(el2, "Add the level Customer")[0].disabled).toBe(false);
@@ -224,8 +224,19 @@ describe("Waiting changes, app access and levels (EXA-858)", () => {
     expect(ar.textContent).not.toContain("Add the level");
   });
 
+  it("levels: with the app's setting off the button is disabled and says why; without the right it says that instead", async () => {
+    const app = (apply) => ({ apps: [{ appId: "a1", appName: "Voice", levels: ["Reseller"], childrenFollow: false, nextLevel: "Customer", lowerLevelsApply: apply }] });
+    const off = await render(<QAuthScreens transport={fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "owner", canAddLevel: true }, [`${base}/levels`]: app(false) })}><OrgLevels orgId="o1" /></QAuthScreens>);
+    expect(buttons(off, "Add the level Customer")[0].disabled).toBe(true);
+    expect(off.textContent).toContain("This app doesn't let an organization hold the levels below its own");
+    const noRight = await render(<QAuthScreens transport={fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "member", canAddLevel: false }, [`${base}/levels`]: app(true) })}><OrgLevels orgId="o1" /></QAuthScreens>);
+    expect(buttons(noRight, "Add the level Customer")[0].disabled).toBe(true);
+    expect(noRight.textContent).toContain("Only people with the right to add a level");
+    expect(noRight.textContent).not.toContain("doesn't let an organization");
+  });
+
   it("a refusal is told in qAuth's words; a bare HTTP fault in plain ones", async () => {
-    const tr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "owner" }, [`${base}/levels`]: { apps: [{ appId: "a1", appName: "Voice", levels: ["Reseller"], childrenFollow: false, nextLevel: "Customer" }] } },
+    const tr = fake({ [`${base}/org-model`]: { newOrgModel: true, builtInRole: "owner", canAddLevel: true }, [`${base}/levels`]: { apps: [{ appId: "a1", appName: "Voice", levels: ["Reseller"], childrenFollow: false, nextLevel: "Customer", lowerLevelsApply: true }] } },
       (m, p) => { throw p.includes("add") ? new ScreenError(409, "CONFLICT", "Res already holds Customer, the lowest level of Voice.") : new ScreenError(502, "BAD_RESPONSE", "HTTP 502"); });
     const el = await render(<QAuthScreens transport={tr}><OrgLevels orgId="o1" /></QAuthScreens>);
     await act(async () => buttons(el, "Add the level Customer")[0].click());

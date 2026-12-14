@@ -257,3 +257,31 @@ test("empty, '.' and '..' ids are refused before anything is sent", async () => 
   await me.org("a.b").get().catch(() => {});
   assert.equal(q.calls.length, 1);
 });
+
+test("permissions: an answer qAuth marks cacheable false is never kept", async () => {
+  const q = fakeQAuth();
+  q.perms.tok = { o1: { roles: ["editor"], permissions: ["notes:read"], cacheable: false } };
+  const qa = new QAuth({ baseUrl: BASE, fetch: q.fetch });
+  for (let i = 0; i < 3; i++) assert.equal(await qa.can("tok", { ...scope, record: "note:n_1" }, "notes:read"), true);
+  assert.equal(q.calls.length, 3, "dates or a schedule on a grant: asked every time");
+  q.perms.tok.o1 = { roles: ["editor"], permissions: ["notes:read"] };
+  for (let i = 0; i < 3; i++) await qa.can("tok", { ...scope, record: "note:n_2" }, "notes:read");
+  assert.equal(q.calls.length, 4, "otherwise kept");
+});
+
+test("claims (EXA-1114): validateKey and orgs hand out copies of the kept claims", async () => {
+  const q = fakeQAuth();
+  q.keys["qak_c"] = { valid: true, key: { id: "k" }, claims: { crm_id: "c-1", tier: 3, flags: { vip: true } } };
+  const qa = new QAuth({ baseUrl: BASE, fetch: q.fetch, keyCacheSeconds: 30 });
+  const a = await qa.validateKey("qak_c", { app: "api" });
+  assert.equal(a.claims.crm_id, "c-1");
+  assert.equal(a.claims.tier, 3);
+  a.claims.crm_id = "tampered";
+  a.claims.flags.vip = false;
+  const b = await qa.validateKey("qak_c", { app: "api" });
+  assert.equal(b.claims.crm_id, "c-1");
+  assert.equal(b.claims.flags.vip, true);
+  assert.equal(q.calls.length, 1, "kept");
+  const none = await qa.validateKey("qak_none", { app: "api" });
+  assert.equal(none.claims, undefined);
+});

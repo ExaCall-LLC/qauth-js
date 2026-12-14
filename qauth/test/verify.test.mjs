@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, SignJWT, UnsecuredJWT } from "jose";
-import { Verifier, QAuthError, TokenErrorCode } from "../dist/index.js";
+import { Verifier, QAuthError, TokenErrorCode, requireAgentPermission, PermissionsNotCarried } from "../dist/index.js";
 import { fakeIssuer, ISSUER, CLIENT } from "./fake-issuer.mjs";
 
 const refused = (code, status = 401) => (e) => {
@@ -310,4 +310,55 @@ test("configuration mistakes fail at once", () => {
   assert.throws(() => new Verifier({ issuers: ISSUER, clientIds: [] }));
   assert.throws(() => new Verifier({ issuers: ISSUER, clientIds: [CLIENT], algorithms: ["HS256"] }));
   assert.throws(() => new Verifier({ issuers: ISSUER, clientIds: [CLIENT], algorithms: ["none"] }));
+});
+
+// An MCP server behind qAuth (EXA-1082): the signed token an AI agent got for its resource.
+test("acceptAgents: an agent token for this resource passes; another resource, a missing marker and a mismatched marker do not", async () => {
+  const RESOURCE = "https://docs.example.com/mcp";
+  const { iss, v } = await setup({ clientIds: undefined, audience: RESOURCE, acceptAgents: true });
+  const agent = (over = {}) => iss.sign({ client_id: "qac_abc", aud: RESOURCE, act: { sub: "qac_abc" }, jti: "agt_1", ...over }, { typ: "at+jwt" });
+  const id = await v.verify(await agent());
+  assert.equal(id.agent, true);
+  assert.equal(id.clientId, "qac_abc");
+  assert.equal(id.subject, "user-1");
+  // a client named by an https address (a client ID metadata document) is the same
+  const doc = "https://agent.example.com/client.json";
+  const byDoc = await v.verify(await agent({ client_id: doc, act: { sub: doc } }));
+  assert.equal(byDoc.agent, true);
+  assert.equal(byDoc.clientId, doc);
+  await assert.rejects(v.verify(await agent({ aud: "https://voice.example.com/mcp" })), refused(TokenErrorCode.WrongAudience));
+  await assert.rejects(v.verify(await agent({ aud: undefined })));
+  await assert.rejects(v.verify(await agent({ act: undefined })), refused(TokenErrorCode.WrongClient));
+  await assert.rejects(v.verify(await agent({ act: { sub: "someone-else" } })), refused(TokenErrorCode.WrongClient));
+  // without acceptAgents the same token is a stranger's client
+  const plain = new Verifier({ issuers: [iss.issuer], clientIds: [CLIENT], audience: RESOURCE, fetch: iss.fetch });
+  await assert.rejects(plain.verify(await agent()), refused(TokenErrorCode.WrongClient));
+  // acceptAgents needs the resource as audience; a client list is still needed without it
+  assert.throws(() => new Verifier({ issuers: [iss.issuer], acceptAgents: true, fetch: iss.fetch }), /audience/);
+  assert.throws(() => new Verifier({ issuers: [iss.issuer], fetch: iss.fetch }), /client id/);
+  assert.throws(() => new Verifier({ issuers: [iss.issuer, "https://other.qapps.test"], audience: RESOURCE, acceptAgents: true, fetch: iss.fetch }), /exactly one issuer/);
+});
+
+// EXA-1082 part B: the organization the person chose and their permissions travel in the agent token.
+test("agent tokens: org and permissions, and requireAgentPermission", async () => {
+  const RESOURCE = "https://docs.example.com/mcp";
+  const { iss, v } = await setup({ clientIds: undefined, audience: RESOURCE, acceptAgents: true });
+  const agent = async (over = {}) => v.verify(await iss.sign({ client_id: "qac_abc", aud: RESOURCE, act: { sub: "qac_abc" }, jti: "agt_1", ...over }, { typ: "at+jwt" }));
+  const id = await agent({ org: "org-7", permissions: ["docs:read", "docs:write"] });
+  assert.equal(id.org, "org-7");
+  assert.deepEqual(id.permissions, ["docs:read", "docs:write"]);
+  requireAgentPermission(id, "docs:read");
+  assert.throws(() => requireAgentPermission(id, "docs:admin"), (e) => e instanceof QAuthError && e.status === 403 && e.code === "FORBIDDEN");
+  // an empty list is carried (none held); a missing claim is not (too long): a distinct refusal
+  const none = await agent({ org: "org-7", permissions: [] });
+  assert.deepEqual(none.permissions, []);
+  assert.throws(() => requireAgentPermission(none, "docs:read"), (e) => e.code === "FORBIDDEN");
+  const long = await agent({ org: "org-7" });
+  assert.equal(long.permissions, undefined);
+  assert.throws(() => requireAgentPermission(long, "docs:read"), (e) => e.status === 403 && e.code === PermissionsNotCarried && /\/v1\/me\/permissions/.test(e.message));
+  // no organization, no agent, no identity: refused
+  const noOrg = await agent({ permissions: ["docs:read"] });
+  assert.throws(() => requireAgentPermission(noOrg, "docs:read"), (e) => e.code === "FORBIDDEN");
+  assert.throws(() => requireAgentPermission(undefined, "docs:read"), (e) => e.code === "FORBIDDEN");
+  assert.throws(() => requireAgentPermission({ subject: "u", clientId: "c", org: "o", permissions: ["docs:read"] }, "docs:read"), (e) => e.code === "FORBIDDEN");
 });

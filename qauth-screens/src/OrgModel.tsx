@@ -14,7 +14,7 @@ import { useScreens } from "./context.js";
 import { ScreenError } from "./transport.js";
 import { Note, Section, type Msg } from "./shared.js";
 import {
-  isWaiting, selfLockout, askedBy, canSignIn, cloneBody, formatHeld, heldChanges, heldNotListed, mayAddLevel, parentOutcomeKey, PARENT_KIND, mayChildrenFollow, mayGiveAccess, mayManageAccess, ownerWaiting, removeBlock, roleOf, signInWhy, timeLeft, waitingActions, waitingText,
+  isWaiting, selfLockout, askedBy, canSignIn, cloneBody, formatHeld, heldChanges, heldNotListed, addLevelOffByApp, mayAddLevel, parentOutcomeKey, PARENT_KIND, mayChildrenFollow, mayGiveAccess, mayManageAccess, ownerWaiting, removeBlock, roleOf, signInWhy, timeLeft, waitingActions, waitingText,
   type AppAccess, type BuiltIn, type OrgAppLevels, type OrgModelRead, type Waiting,
 } from "./modelRules.js";
 
@@ -568,6 +568,7 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
   const { api } = useScreens();
   const { tt, words } = useSay();
   const lv = useGet<{ apps?: OrgAppLevels[] }>(`${base(orgId)}/levels`);
+  const om = useGet<OrgModelRead>(`${base(orgId)}/org-model`);
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
   const apps = lv.data?.apps ?? [];
@@ -593,7 +594,8 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
       <div style={{ display: "grid", gap: 20 }}>
         {apps.map((a) => {
           const next = a.nextLevel ?? "";
-          const canAdd = mayAddLevel(role);
+          const canAdd = mayAddLevel(om.data?.canAddLevel, a.lowerLevelsApply);
+          const offByApp = addLevelOffByApp(om.data?.canAddLevel, a.lowerLevelsApply);
           const canFollow = mayChildrenFollow(role);
           return (
             <div key={a.appId} style={{ display: "grid", gap: 10 }}>
@@ -621,7 +623,7 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
                 ) : (
                   <span style={{ fontSize: 13, opacity: 0.8 }}>{tt(a.levels.length ? "om.lv.lowest" : "om.lv.noneYet")}</span>
                 )}
-                {next && !canAdd ? <span style={{ fontSize: 13, opacity: 0.8 }}>{tt("om.lv.needOwnerAdmin")}</span> : null}
+                {next && !canAdd ? <span style={{ fontSize: 13, opacity: 0.8 }}>{tt(offByApp ? "om.lv.addOffByApp" : "om.lv.needOwnerAdmin")}</span> : null}
               </div>
             </div>
           );
@@ -650,7 +652,7 @@ export function BuiltInRoleCell({ person, blocked, canSet, busy, onSet }: { pers
 // ---- removing a person (an Owner's removal is confirmed, and may wait) -----------------------------
 
 /** Remove a person. The last Owner can't be removed and only an Owner removes an Owner; removing an Owner is confirmed, and past the bulk limit it waits for a second Owner. */
-export function RemoveMemberButton({ orgId, person, people, callerRole, onDone }: { orgId: string; person: Person; people: Person[]; callerRole: BuiltIn | ""; onDone: (r: { msg?: Msg; waiting?: string }) => void }) {
+export function RemoveMemberButton({ orgId, person, people, callerRole, label, onDone }: { orgId: string; person: Person; people: Person[]; callerRole: BuiltIn | ""; label?: string; onDone: (r: { msg?: Msg; waiting?: string }) => void }) {
   const { api, t } = useScreens();
   const { tt, words } = useSay();
   const [ask, setAsk] = useState(false);
@@ -673,7 +675,7 @@ export function RemoveMemberButton({ orgId, person, people, callerRole, onDone }
   const why = block === "lastOwner" ? tt("om.lastOwner") : block === "ownerOnly" ? tt("om.onlyOwnersRemoveOwner") : undefined;
   return (
     <>
-      <Button size="sm" variant="ghost" disabled={!!block || busy} title={why} onClick={() => (isOwner ? setAsk(true) : void run())}>{t("members.remove")}</Button>
+      <Button size="sm" variant="ghost" disabled={!!block || busy} title={why} onClick={() => (isOwner ? setAsk(true) : void run())}>{label ?? t("members.remove")}</Button>
       <ConfirmDialog open={ask} onOpenChange={setAsk} title={tt("om.removeOwnerTitle", { name: display(person) })} description={tt("om.removeOwnerBody", { name: display(person) })}
         confirmLabel={tt("om.removeConfirm")} cancelLabel={tt("common.cancel")} tone="danger" loading={busy} onConfirm={() => void run()} />
     </>

@@ -10,7 +10,7 @@ Server-side SDK for products that use **qAuth**. Your backend:
   admins can manage their organization inside your product without ever seeing qAuth;
 - validates API keys your customers' systems present to your API.
 
-Node 20+ (built-in `fetch` and WebCrypto), or any runtime that has both (Deno, Bun, workers).
+Node 20+ (20.3+ for the BFF kit; built-in `fetch` and WebCrypto), or any runtime that has both (Deno, Bun, workers).
 One runtime dependency: [`jose`](https://github.com/panva/jose) for token signatures.
 
 ## Install
@@ -18,7 +18,7 @@ One runtime dependency: [`jose`](https://github.com/panva/jose) for token signat
 Public, no account or token needed:
 
 ```bash
-npm install https://github.com/ExaCall-LLC/qauth-js/releases/download/qauth-v0.25.1/isdlc.ai-qauth-0.25.1.tgz
+npm install https://github.com/ExaCall-LLC/qauth-js/releases/download/qauth-v0.41.0/isdlc.ai-qauth-0.41.0.tgz
 ```
 
 Every version is a release of [github.com/ExaCall-LLC/qauth-js](https://github.com/ExaCall-LLC/qauth-js/releases)
@@ -159,6 +159,8 @@ answers briefly:
 const qauth = new QAuth({ baseUrl, keyCacheSeconds: 30 }); // a revoked key then works up to 30 s more
 const check = await qauth.validateKey(presentedKey, { app: appId });
 if (!keyMay(check, appId, "records:read")) { /* 401 / 403 */ }
+check.claims?.crm_id; // what the API's claim mappings pick out of the key's organization's metadata
+                      // (a personal token: and its person's); present when `app` is named
 qauth.forgetKeys(); // e.g. right after you revoked a key
 ```
 
@@ -232,7 +234,8 @@ await me.account.authenticator.verify("123456");
 await me.account.authenticator.remove({ password, code: "123456" }); // with an authenticator: both
 await me.account.phone.add("+966512345678", { password, code }); await me.account.phone.verify(code);
 const { codes } = await me.account.recoveryCodes({ password, code }); // shown once; always confirmed
-await me.account.sessions.list(); await me.account.sessions.endAll(); // signs out everywhere
+await me.account.sessions.list(); // only your app's own sessions
+await me.account.sessions.endAll({ password }); // signs out everywhere; the person confirms it's them (403 CONFIRM_NEEDED)
 
 // Server to server: an organization's API key on its own org (scopes qauth:org:read,
 // qauth:org:members, qauth:org:roles, qauth:org:audit; never settings, security,
@@ -243,6 +246,56 @@ await qauth.withKey(orgApiKey).org(orgId).members.list();
 const check = await qauth.validateKey(presentedKey, { app: appId });
 if (!check.valid) { /* 401 */ }
 ```
+
+## Records
+
+Records are things of your app (workspace, project, ...) in a tree under the organization. Give a role on one
+record and it holds on everything below it. A record is `"type:id"`; its types and roles are defined in your API.
+Every call is on `qauth.org(orgId).records`, and the same with the organization first on `qauth.records` (`qauth.records.put(orgId, "project:p_1", { parent: "workspace:ws_1" })`).
+
+```ts
+const org = qauth.org(orgId);                                   // with your org API key
+await org.records.put("workspace:ws_1");                        // directly under the organization
+await org.records.put("project:p_1", { parent: "workspace:ws_1" });
+await org.records.access.grant("workspace:ws_1", { user: userId }, "Builder");   // role by name; { key: keyId } for a key
+await org.records.access.list("project:p_1");                   // page of { subject, role, on, inherited }
+await org.records.access.listWithGiving("project:p_1");         // { rows: page as above, giving: { roles, mayGive: [{ role, within? }], canGive } }
+await org.records.check([{ permission: "project:write", record: "project:p_1" }], { subject: { user: userId } });  // [{ allowed }]
+await org.records.lookup("project", { permission: "project:read", subject: { user: userId } });  // { ids, nextCursor? }
+await org.records.delete("workspace:ws_1", { cascade: true });  // { deleted: ["workspace:ws_1", "project:p_1"] }
+
+// the signed-in person: add `record` to the scope (cached apart from the organization-level answer)
+await qauth.can(who, { app: appId, org: orgId, record: "project:p_1" }, "project:write");
+```
+
+### Conditions
+
+A role on a record can hold only under conditions: a time span (`validFrom`, `validUntil`), weekly `schedule` windows,
+`ipRanges` (CIDR or one address) and a `rule` (a CEL expression over `attrs`). Every part given must be met.
+
+```ts
+const given = await org.records.access.grant("project:p_1", { user: userId }, "Builder", {
+  conditions: { validUntil: "2027-01-31T23:59:59Z", ipRanges: ["203.0.113.0/24"], rule: "attrs.amount < 10000" },
+});                                                              // { granted, created, conditions } (as stored; giving the role again replaces them)
+const [r] = await org.records.check(
+  [{ permission: "project:write", record: "project:p_1" }],
+  { subject: { user: userId }, context: { ip: "203.0.113.7", attrs: { amount: 2500 } } },
+);                                                               // { allowed, needs? }
+await org.records.lookup("project", { permission: "project:write", context: { ip: "203.0.113.7" } });
+await qauth.permissions(who, { app: appId, org: orgId, record: "project:p_1", context: { ip: "203.0.113.7" } }); // .conditional lists what still needs context
+```
+
+IP and rule conditions need your backend's org key on the call; from a browser they never pass. With a person's
+token, the SDK adds your `apiKey` as `X-API-Key` next to it, but only on calls that carry a `context`; with no
+`apiKey` configured the context is still sent, and the answer says `needs: ["trusted_context"]` (qAuth ignored
+the ip and attributes because nothing vouched for them).
+
+Context you leave out fails closed: a condition that needs an `ip` or an attribute is not met, and a false answer
+carries `needs` (`"ip"`, `"attrs"`, `"attrs.amount"`) saying what was missing. Access list rows show `conditions`
+and `expired`. Answers asked with a `context` are never cached by `qauth.permissions` / `qauth.can`.
+
+Every call takes `app` (the API whose record types apply) when the caller has none of its own and more than one API
+defines the type. A malformed record throws an `Error` before any request.
 
 ## Who may do what
 
@@ -272,6 +325,37 @@ export const GET = proxy, POST = proxy, PUT = proxy, DELETE = proxy;
 
 It passes only `/v1/me/*` and `/v1/orgs/*`, refuses `..` and encoded slashes, needs the header
 `x-qauth-request: 1` on every change (CSRF), and never forwards cookies.
+
+## Backend for frontend: sign-in, session and forwarding
+
+For a browser app (a portal shell with micro-frontends) your backend can hold the person's tokens, so the browser
+holds only an HttpOnly session cookie. `createBff` does the sign-in (PKCE S256, state, nonce, ID-token checks),
+the server session (pluggable store, idle and absolute lifetimes, single-flight refresh with rotation, a new id at
+every sign-in), logout (local, qAuth's end-session address, back-channel logout) and forwards the page's calls to
+your product APIs with the person's access token:
+
+```ts
+import { createBff, MemorySessionStore } from "@isdlc.ai/qauth";
+
+const bff = createBff({
+  issuer: "https://acme.qapps.dev", clientId: "web-client-id", clientSecret: process.env.QAUTH_CLIENT_SECRET,
+  redirectUri: "https://portal.example.com/auth/callback",
+  store: new MemorySessionStore(), // development only: give it Redis or a database (SessionStore: get, set, delete)
+});
+const auth = bff.handler("/auth"); // GET /auth/login, GET /auth/callback, POST /auth/logout, GET /auth/me, POST /auth/backchannel-logout
+const api = bff.forwarder({
+  mount: "/api", orgHeader: "x-org-id",
+  upstreams: { qphone: { baseUrl: "https://api.exacall.com/qphone", paths: [/^\/v1\/.*$/] } }, // /api/qphone/v1/... -> upstream
+});
+// Next.js: export const GET = api, POST = api, PUT = api, PATCH = api, DELETE = api;
+// Node: toNodeHandler(api, { origin: "https://portal.example.com" })
+// your own code: const session = await bff.getSession(req) (null when signed out), bff.requireSession(req) (throws 401)
+```
+
+The forwarder follows `qauthProxy`'s rules (path allow-list, no traversal, the CSRF header on changes, no cookies
+either way, JSON bodies capped, streams unbuffered). A person's access token has the app's client id as `aud`: a
+product API checks issuer, signature and expiry with `Verifier`, then `qauth.permissions(token, { app, org })`.
+The guide: [docs/backend-for-frontend.md](../../docs/backend-for-frontend.md) (at `/docs/backend-for-frontend`).
 
 ## Confirm an action with a code (action verification)
 
@@ -430,6 +514,21 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.51.0** (2026-12-14): a child organization needs no admin (qAuth EXA-1136). `NewSubOrg.adminEmail` is optional (left out: no admin, no invitation, no email, `invited` false) and `subOrgs.byExternalId` finds a direct child by your own id for it. Additions only (`adminEmail` is now optional in the type).
+- **0.50.0** (2026-12-13): claims from your tenant's metadata (qAuth EXA-1114). `KeyCheck.claims` (what the API's claim mappings pick out of the key's organization's metadata, and for a personal token its person's; present, possibly empty, when `validateKey` names an `app`) and `MyOrg.claims` (API id -> claims, for the APIs the person uses in that organization). JSON types are kept; you get a copy of the kept answer. Tenants set the metadata and the mappings in the Console, the tenant API or the app definition file (`settings.claims`). Upgrade notes: [Versioning](../../docs/versioning.md).
+- **0.49.0** (2026-12-13): app-branded invitation and access emails (qAuth EXA-1113). `Invitation.fromAppId` and `appName` say which web or mobile app an invitation is sent as; `SessionSettings.emailChannel` and `inviterShown` set the app's own email channel and who the emails name. Additive: send the settings you read back, as before.
+- **0.48.0** (2026-12-13): hand over an organization's admin role (qAuth EXA-1100). `org.handovers.start({ email, then: "remove" | "member", outgoing })`, `list(open)` and `cancel(id)`; types `NewHandover`, `Handover`, `HandoverStarted`, `HandoverThen`. The new admin joins as a member now and becomes the admin when they first sign in; nothing changes for the current admins until then. Signed-in admins only (a key gets 403). Additions only. The named person with an account must accept first (a pending item in My account or an emailed link), a handover can wait for a second Owner (`awaiting_approval`, `offered`).
+- **0.47.0** (2026-12-13): `Org.adminCount` and `Org.hasAdmin` (qAuth EXA-1099): how many admins an organization has; `hasAdmin: false` is "No admin yet", an organization your tenant created before its admin was known. Additions only.
+- **0.46.0** (2026-12-13): "when someone is already signed in to another app" and "coming back after being away" are two settings again (qAuth EXA-1105). `SessionSettings.singleSignOn` (`let_in`, `quick_check` = a quick check every time, `full_sign_in`, or "" = not chosen) and `OrgSessionSettings.singleSignOn` (`quick_check` or `full_sign_in`); `reverifyOnReuse` is "coming back" under `let_in` (minutes, `never`, `default`), and `"always"` is saved as `singleSignOn: "quick_check"`. Upgrade notes: [Versioning](../../docs/versioning.md).
+- **0.45.0** (2026-12-12): a product's token may end only its own sessions and devices (qAuth EXA-1095). `account.devices.list()` shows only your app's devices (`otherDevices` counts the rest), `devices.signOut` and `update` work on your app's own devices only (403 `NOT_YOUR_SESSION`), and `devices.signOutAll(opts, proof?)` takes the person's `Proof` (403 `CONFIRM_NEEDED` without it). `account.sessions.list()` lists only the sessions your app signed in (the access token's `client_id`; the count of the person's others, no detail, is in the answer's `meta.otherSessions`), and `account.sessions.end(id)` ends your app's own sign-in on that session: any other session of the person is 403 `NOT_YOUR_SESSION`, as for a token that names no client (an opaque token). `account.sessions.endAll(proof?)` now takes the person's `Proof`: from your app without one qAuth answers 403 `CONFIRM_NEEDED` (what to ask is in `error.data`), or send the person to qAuth's `/ui/signout` page. qAuth's own My account is unchanged. Upgrade notes: [Versioning](../../docs/versioning.md).
+- **0.44.0** (2026-12-11): AI agents of any person of a tenant (qAuth EXA-1082, part B). `Identity` has `org` (the organization the person chose when they let the agent in) and `permissions` (their permissions in your API there, the token's `permissions` claim; `undefined` when qAuth left the list out because it is over 2048 bytes: ask `GET /v1/me/permissions` with the agent's token). New `requireAgentPermission(identity, permission)`: returns, or throws a 403 `FORBIDDEN` or a 403 `PERMISSIONS_NOT_CARRIED` (`PermissionsNotCarried`). Agent tokens last at most ten minutes and qAuth re-checks the person on every refresh. Agents approved before this (no organization) get `invalid_grant` on refresh and must be approved again.
+- **0.43.0** (2026-12-11): edit and switch off keys and tokens (qAuth EXA-1083). `apiKeys.update` takes `expiresAt` and `noExpiry` (earlier always works; later or none needs the person's `Proof`; an ended key is never extended: 409 `KEY_EXPIRED`). New `tokens.update(id, {name, permissions, expiresAt, noExpiry, ...Proof})`, `tokens.disable(id)` and `tokens.enable(id)` for personal tokens: only qAuth's own My account (a Console or Portal session) may call them; with a product's token qAuth answers 403. `qauthProxy` passes `PATCH` (mount it as `PATCH = proxy` too). Setup keys are made with a setup key, not with this SDK, so there are no setup-key calls here.
+- **0.42.1** (2026-12-11): BFF kit hardening (qAuth EXA-1085, same changes in the Go kit): logout answers 503 `STORE_UNAVAILABLE` (cookie kept) when the store fails and revokes the latest refresh token, read again under the refresh lock; the back-channel logout token-id lock lives 60 s and the id is recorded only after the sessions ended; `Upstream.paths` patterns must be anchored (`^...$`) or `forwarder` throws; `errorRedirect` puts `error=` before any `#fragment`; answers that are not event streams are capped by `maxResponseBytes` (default 10 MiB, else 502 `UPSTREAM_TOO_LARGE`); past 50 sessions per qAuth session or person the oldest session ends instead of falling out of reach of back-channel logout.
+- **0.42.0** (2026-12-11): MCP servers behind qAuth (qAuth EXA-1082): `Verifier` option `acceptAgents` accepts the signed access tokens AI agents get for your MCP server (an `act` claim naming the token's own client; `clientIds` may then be empty), with exactly one pinned issuer and `audience` (your MCP server's address) required; `Identity.agent` says which kind it was. Other tokens are checked as before. See [Put your MCP server behind qAuth](https://auth.qapps.dev/docs/mcp-servers).
+- **0.41.0** (2026-12-11): the backend-for-frontend kit: `createBff` (`login`, `callback`, `logout`, `me`, `backChannelLogout`, `getSession`, `requireSession`, `handler`, `forwarder`), `SessionStore` (get, set, delete, optional `lock`) and `MemorySessionStore` (development only), `toNodeHandler`, `safeReturnTo`, and `Verifier.verifySigned` (ID and logout tokens). Needs Node 20.3+ (`AbortSignal.any`). Additions only (qAuth EXA-1081).
+- **0.40.0** (2026-12-10): `records.access.listWithGiving` (`RecordGiving`, `RecordMayGive`): the access list plus which roles the record takes and which the caller may give, and within what conditions. Record grant conditions and request context: `RecordConditions`, `RecordContext`; `records.access.grant(..., { conditions })`, `conditions` and `expired` on access rows, `context` on `records.check`, `records.lookup` and `Scope` (never cached), `RecordCheckResult.needs`, `Effective.conditional`, `Effective.cacheable` (false: a role on the record has dates or a schedule, so `permissions` and `can` don't keep that answer) (qAuth EXA-1047).
+- **0.39.0** (2026-12-10): doc comments only: on the new organization model a child may hold a chain of levels (its top directly below one of the parent's), and the parent has rights over the top only (qAuth EXA-1056). No behaviour change.
+- **0.37.0** (2026-12-10): `org.records` (put, get, delete, access.list/grant/revoke, check, lookup) and `Scope.record`: one record's roles and permissions for the signed-in person (`Effective.record`, `.recordRoles`) (qAuth EXA-1047).
 - **0.36.0** (2026-12-09): `org.apiKeys.update`, `.disable` and `.enable`; `ApiKey.disabledAt`, `.disabledBy` and `.pausedAt` (qAuth EXA-1033).
 - **0.35.0** (2026-12-08): `org(child).deleteFromApp(api?)`: on the new organization model a parent's key deletes a child from one app (levels, roles, parent row and access there go; with no app left it is soft-deleted) (qAuth EXA-1003).
 - **0.34.0** (2026-12-08): `NewOrgSpec.api` and `.level` on create: on the new organization model a child is made in one API (`api`, with a key only its own API;
@@ -501,7 +600,7 @@ A "this device" marker in the session list (tokens don't name their session).
   `org.members.devices / endDevice / endDevices` (admins), `org.sessionSettings.get / set` (stricter only).
   Device side: `startDeviceSignIn` (with `matchNumber` to show), `pollDeviceToken`, `pairDevice`. `QAuthError.data`.
 - **0.17.0** (2026-11-25): child organizations. `org.subOrgs.list()` and
-  `org.subOrgs.create({ name, adminEmail, levels, isolatedDirectory, levelId, invite })`: the first admin may be
+  `org.subOrgs.create({ name, adminEmail | noAdmin, levels, isolatedDirectory, levelId, invite })`: the first admin may be
   anyone, you too (an existing account is added as it is; a new one is emailed, no password comes back).
   `org.members.resetPassword(userId, { password, changeRequired })` (your own organization). A parent organization
   never manages a child's people: it sees them read-only, and adding, removing, resetting or giving roles there

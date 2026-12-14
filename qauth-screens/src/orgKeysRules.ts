@@ -6,16 +6,18 @@
 
 export interface KeyLike {
   revokedAt?: string;
+  disabledAt?: string;
   expiresAt?: string;
   pausedAt?: string;
   orphanedAt?: string;
 }
-export type KeyState = "revoked" | "expired" | "orphaned" | "paused" | "active";
+export type KeyState = "revoked" | "expired" | "disabled" | "orphaned" | "paused" | "active";
 
 /** The state a key row shows, strongest first. */
 export function keyState(k: KeyLike, now: Date = new Date()): KeyState {
   if (k.revokedAt) return "revoked";
   if (k.expiresAt && new Date(k.expiresAt) <= now) return "expired";
+  if (k.disabledAt) return "disabled"; // switched off by hand (EXA-1083): apart from a pause
   if (k.orphanedAt) return "orphaned";
   if (k.pausedAt) return "paused";
   return "active";
@@ -74,8 +76,9 @@ export function canRevokeHere(k: { revocableHere?: boolean; revokedAt?: string }
 }
 
 /** The words for a failed call, as a message key, from its HTTP status and code ("" = show the server's own sentence). */
-export function errorWordsKey(status: number | undefined, code: string | undefined): "" | "fresh.body" | "okeys.err.signedOut" | "okeys.err.forbidden" | "okeys.err.gone" | "okeys.err.conflict" | "okeys.err.refused" | "okeys.err.other" {
+export function errorWordsKey(status: number | undefined, code: string | undefined): "" | "fresh.body" | "okeys.err.signedOut" | "okeys.err.forbidden" | "okeys.err.gone" | "okeys.err.conflict" | "okeys.err.refused" | "okeys.err.other" | "kedit.err.expired" {
   if (code === "FRESH_SIGN_IN_REQUIRED") return "fresh.body";
+  if (code === "KEY_EXPIRED") return "kedit.err.expired";
   switch (status) {
     case 401:
       return "okeys.err.signedOut";

@@ -1,4 +1,8 @@
+import { handoverAr, handoverEn } from "./i18nHandover.js";
 import { keysAr, keysEn } from "./i18nKeys.js";
+import { keyEditAr, keyEditEn } from "./i18nEdit.js";
+import { appPeopleAr, appPeopleEn } from "./i18nApp.js";
+import { recordAr, recordEn } from "./i18nRecords.js";
 
 const en = {
   "devices.title": "Devices", "devices.hint": "Everywhere you're signed in. Sign out of any device you don't recognise.",
@@ -6,7 +10,7 @@ const en = {
   "devices.type.tv": "TV", "devices.type.phone": "Phone", "devices.type.computer": "Computer", "devices.type.other": "Other",
   "devices.types.tv": "TVs", "devices.types.phone": "Phones", "devices.types.computer": "Computers", "devices.types.other": "Other devices", "devices.all": "All devices",
   "devices.countOf": "{what} {n} of {max}", "devices.count": "{what} {n}",
-  "devices.rename": "Rename", "devices.markShared": "Shared device (signs out sooner when idle)", "devices.signOutTvs": "Sign out all TVs", "devices.signOutOthers": "Sign out all other devices", "devices.signedOutOthers": "Signed out of {n} other devices.",
+  "devices.rename": "Rename", "devices.markShared": "Shared device (signs out sooner when idle)", "devices.signOutTvs": "Sign out all TVs", "devices.signOutOthers": "Sign out all other devices", "devices.signedOutOthers": "Signed out of {n} other devices.", "devices.otherDevices": "You're also signed in on {n} devices of other apps.",
   "devices.add": "Add a device", "devices.addTitle": "Pairing code for {app}",
   "devices.addHint": "On the device's sign-in screen choose \"Enter a pairing code\" and type this code. It works once. Never read it out or send it to anyone.", "devices.addValid": "Valid until {time}.",
   "approve.title": "Sign in on a TV or another device", "approve.hint": "Enter the code the device shows.", "approve.code": "Code", "approve.asked": "Asked",
@@ -51,6 +55,7 @@ const en = {
   "tokens.secret": "Copy this token now — it is shown only once. Send it as the X-API-Key header.", "tokens.revoke": "Revoke", "tokens.revoked": "Revoked",
   "account.sessions": "Where you're signed in", "account.device": "Device", "account.lastUsed": "Last used",
   "account.end": "Sign out", "account.endAll": "Sign out everywhere", "account.endAllHint": "Signs you out on every device, this one too.",
+  "account.otherSessions": "You're also signed in on {n} other apps and devices.",
   "members.title": "People", "members.add": "Invite someone", "members.invited": "Invitation sent to {email}.",
   "members.remove": "Remove", "members.account": "Account", "members.managed": "Managed", "members.personal": "Personal",
   "members.resetPassword": "Reset password", "members.resetTitle": "Reset password for {email}", "members.newPassword": "New password",
@@ -113,6 +118,10 @@ const en = {
   "activity.ev.passkeyOn": "Passkey added", "activity.ev.passkeyOff": "Passkey removed", "activity.ev.passkeyRenamed": "Passkey renamed", "activity.ev.recoveryCodes": "New recovery codes",
   "activity.ev.tokenOn": "Personal access token created", "activity.ev.tokenOff": "Personal access token revoked",
   ...keysEn, // organization keys (i18nKeys.ts)
+  ...handoverEn, // admin handover (i18nHandover.ts)
+  ...keyEditEn, // edit and switch off keys and tokens (i18nEdit.ts)
+  ...recordEn, // RecordAccess (i18nRecords.ts)
+  ...appPeopleEn, // OrgMembers inside an app (i18nApp.ts)
   // the new organization model's screens for an organization's Owners (EXA-858)
   "om.role.owner": "Owner",
   "om.role.admin": "Admin",
@@ -229,7 +238,8 @@ const en = {
   "om.wait.none": "Nothing is waiting.",
   "om.lv.parent": "Parent:",
   "om.lv.noParent": "No parent: this organization sits at the top of this app.",
-  "om.lv.needOwnerAdmin": "Only this organization's Owners and Admins add a level. You are not one of them.",
+  "om.lv.needOwnerAdmin": "Only people with the right to add a level (Owners and Admins) can add one. You don't have it.",
+  "om.lv.addOffByApp": "This app doesn't let an organization hold the levels below its own, so no level can be added here.",
   "om.lv.needOwner": "Only this organization's Owners turn \"children follow\" on or off. You are not one of them.",
   "om.lv.follow": "Children follow",
   "om.lv.followOn": "Child organizations get {app} when this one does",
@@ -309,7 +319,7 @@ const ar: Partial<Record<Key, string>> = {
   "devices.type.tv": "تلفاز", "devices.type.phone": "جوال", "devices.type.computer": "حاسوب", "devices.type.other": "آخر",
   "devices.types.tv": "أجهزة التلفاز", "devices.types.phone": "الجوالات", "devices.types.computer": "الحواسيب", "devices.types.other": "أجهزة أخرى", "devices.all": "كل الأجهزة",
   "devices.countOf": "{what} {n} من {max}", "devices.count": "{what} {n}",
-  "devices.rename": "إعادة التسمية", "devices.markShared": "جهاز مشترك (يُسجَّل الخروج منه أسرع عند الخمول)", "devices.signOutTvs": "تسجيل الخروج من كل أجهزة التلفاز", "devices.signOutOthers": "تسجيل الخروج من كل الأجهزة الأخرى", "devices.signedOutOthers": "سُجِّل الخروج من الأجهزة الأخرى ({n}).",
+  "devices.rename": "إعادة التسمية", "devices.markShared": "جهاز مشترك (يُسجَّل الخروج منه أسرع عند الخمول)", "devices.signOutTvs": "تسجيل الخروج من كل أجهزة التلفاز", "devices.signOutOthers": "تسجيل الخروج من كل الأجهزة الأخرى", "devices.signedOutOthers": "سُجِّل الخروج من الأجهزة الأخرى ({n}).", "devices.otherDevices": "أنت مسجّل الدخول أيضًا على {n} من أجهزة التطبيقات الأخرى.",
   "devices.add": "إضافة جهاز", "devices.addTitle": "رمز الإقران لـ {app}",
   "devices.addHint": "في شاشة تسجيل الدخول على الجهاز اختر «أدخل رمز الإقران» واكتب هذا الرمز. يعمل مرة واحدة.", "devices.addValid": "صالح حتى {time}.",
   "approve.title": "تسجيل الدخول على تلفاز أو جهاز آخر", "approve.hint": "أدخل الرمز الظاهر على الجهاز.", "approve.code": "الرمز", "approve.asked": "وقت الطلب",
@@ -354,6 +364,7 @@ const ar: Partial<Record<Key, string>> = {
   "tokens.secret": "انسخ هذا الرمز الآن — يُعرض مرة واحدة فقط. أرسله في ترويسة X-API-Key.", "tokens.revoke": "إلغاء", "tokens.revoked": "ملغى",
   "account.sessions": "أين سجّلت الدخول", "account.device": "الجهاز", "account.lastUsed": "آخر استخدام",
   "account.end": "تسجيل الخروج", "account.endAll": "تسجيل الخروج من كل مكان", "account.endAllHint": "يسجّل خروجك من كل الأجهزة، وهذا الجهاز أيضًا.",
+  "account.otherSessions": "أنت مسجّل الدخول أيضًا في {n} من التطبيقات والأجهزة الأخرى.",
   "members.title": "الأشخاص", "members.add": "دعوة شخص", "members.invited": "أُرسلت الدعوة إلى {email}.",
   "members.remove": "إزالة", "members.account": "الحساب", "members.managed": "مُدار", "members.personal": "شخصي",
   "members.resetPassword": "إعادة تعيين كلمة المرور", "members.resetTitle": "إعادة تعيين كلمة المرور لـ {email}", "members.newPassword": "كلمة المرور الجديدة",
@@ -416,6 +427,10 @@ const ar: Partial<Record<Key, string>> = {
   "activity.ev.passkeyOn": "إضافة مفتاح مرور", "activity.ev.passkeyOff": "إزالة مفتاح مرور", "activity.ev.passkeyRenamed": "إعادة تسمية مفتاح مرور", "activity.ev.recoveryCodes": "رموز استرداد جديدة",
   "activity.ev.tokenOn": "إنشاء رمز وصول شخصي", "activity.ev.tokenOff": "إلغاء رمز وصول شخصي",
   ...keysAr,
+  ...handoverAr,
+  ...keyEditAr,
+  ...recordAr,
+  ...appPeopleAr,
   // the new organization model's screens for an organization's Owners (EXA-858)
   "om.role.owner": "مالك",
   "om.role.admin": "مسؤول",
@@ -532,7 +547,8 @@ const ar: Partial<Record<Key, string>> = {
   "om.wait.none": "لا شيء قيد الانتظار.",
   "om.lv.parent": "الجهة الأم:",
   "om.lv.noParent": "لا جهة أم: هذه المؤسسة في أعلى هذا التطبيق.",
-  "om.lv.needOwnerAdmin": "المالكون والمسؤولون في هذه المؤسسة فقط يضيفون مستوى. لست واحدًا منهم.",
+  "om.lv.needOwnerAdmin": "يضيف مستوًى فقط من لديه حق إضافة مستوى (المالكون والمسؤولون). ليس لديك هذا الحق.",
+  "om.lv.addOffByApp": "هذا التطبيق لا يسمح للمؤسسة بامتلاك المستويات الأدنى من مستواها، لذا لا يمكن إضافة مستوى هنا.",
   "om.lv.needOwner": "المالكون في هذه المؤسسة فقط يشغّلون \"الفروع تتبع\" أو يوقفونه. لست واحدًا منهم.",
   "om.lv.follow": "الفروع تتبع",
   "om.lv.followOn": "تحصل المؤسسات الفرعية على {app} عندما تحصل عليه هذه المؤسسة",

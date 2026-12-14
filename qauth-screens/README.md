@@ -5,9 +5,12 @@ their account and their organization without ever seeing qAuth:
 
 - `<MyAccount />`: password, authenticator app (QR code), phone (SMS / call), recovery
   codes, where you're signed in (sign out one device, or everywhere);
-- `<OrgMembers orgId />`: people (role, remove) and invitations (invite, resend, withdraw); with
+- `<OrgMembers orgId appId? />`: people (role, remove) and invitations (invite, resend, withdraw); with
   the tenant's new organization model on, also each person's built-in role (Owner, Admin, Member),
-  the Owner rules, Owner changes that wait, and removed Owners' undo links;
+  the Owner rules, Owner changes that wait, and removed Owners' undo links. Inside an app (`appId`, or
+  the app your backend's token belongs to) it is the app's own people screen: **With access** and
+  **Others in your organization** (with **Give access**), only the app's roles and the organization's,
+  **Remove from <app>** apart from **Remove from organization**;
 - `<OrgRoles orgId appId />`: an app's roles in the organization (the app's own and the
   organization's), and who holds which; with the new model on, **Clone** a role;
 - the new organization model's screens for an organization's Owners and Admins (each shows
@@ -19,6 +22,13 @@ their account and their organization without ever seeing qAuth:
   (new organization model): an Owner adopts or revokes each one;
 - `<OrgApiKeys orgId appId />`: the organization's API keys, for its Owners and Admins: each key as what it allows,
   a new key from the app's API permissions (a fresh sign-in, "confirm it's you", an end date), revoke;
+- `<RecordAccess orgId record="project:p_1" app? labels? roles? readOnly? />`: who has access to one record of your app:
+  one table of every role (given here, from a record above, from the organization), **Give access** to a person or an API key
+  of the organization (optionally with conditions: dates, days and hours, IP ranges, a rule), **Edit conditions**, **Renew** an
+  expired grant, **Take away**; qAuth says which roles the type takes and which the person may give (greyed otherwise; a role
+  held only under conditions starts as those limits and can only be narrowed), and the screen is read-only when they may give
+  none; IP ranges and rules are judged only when your backend checks with its organization key (a browser's own address is
+  never trusted); names only when qAuth sends them (EXA-1047);
 - `<OrgCompanySignIn orgId />`: the organization's company sign-in (OpenID Connect);
 - `<ConfirmAction template variables onVerified />`: confirm a sensitive action with a
   one-time code sent to the person's own phone or email (or their authenticator app):
@@ -95,6 +105,31 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.25.0** (2026-12-13): hand over an organization's admin role (qAuth EXA-1100). New `<OrgHandover orgId admins? />`, also shown inside `<OrgMembers>` (outside an app view; for the organization's Owners with the new model, for admins and managers otherwise, and nothing at all for a person qAuth refuses): the waiting handover with a Cancel button, or a dialog that names the new admin and chooses what happens to the current admins when they first sign in. English and Arabic. Additive. New `<MyHandovers />` (inside `<MyAccount>`): the pending item where a named person with an account accepts or declines; `<OrgHandover>` shows the awaiting-approval and awaiting-accept states.
+- **0.24.0** (2026-12-12): sessions and devices from your app (qAuth EXA-1095). `<MyDevices>` lists only this app's devices and says how many the person has on other apps; "Sign out all TVs / all other devices" asks "confirm it's you". `<MyAccount>`'s "Where you're signed in" lists only this app's own sessions and says "You're also signed in on N other apps and devices" for the rest (no detail); "Sign out everywhere" asks "confirm it's you" (`CONFIRM_NEEDED`: their password, plus a code when they have one) before it signs them out. English and Arabic.
+- **0.23.0** (2026-12-11): edit and switch off keys and tokens (qAuth EXA-1083). `<OrgApiKeys>` rows of keys your app made get Edit (name, permissions, end date) and Switch off / Switch on; `<MyTokens>` gets the same, with "Never ends" allowed, only where it can create (qAuth's own My account; `canEditTokens` overrides). Adding a permission or moving the end date later says so and asks "confirm it's you"; taking away never does. A switched-off key or token shows as "Switched off". English and Arabic. `Transport.send` takes `PATCH` (the Console's `createTransport` already passes it; a proxy from `@isdlc.ai/qauth` 0.43.0 does too).
+- **0.22.0** (2026-12-10): `OrgMembers` inside an app (qAuth EXA-1072). With `appId`, or when qAuth knows the app from your
+  backend's token (`givable-roles` answers `app`, each person has `canUse`): **With access** and **Others in <organization>**
+  tabs; **Give access** on the second only where the person may manage the app's access; the roles listed and given are the
+  app's and the organization's, and saving keeps a person's roles in other apps; inviting an email already in the organization
+  gives it access to the app (and the roles picked) and emails them, with no invitation; **Remove from <app>** removes their
+  access and roles in the app, **Remove from organization** stays a separate action. English and Arabic. Without an app the
+  screen is unchanged. Needs qAuth with EXA-1072.
+- **0.21.0** (2026-12-10): `RecordAccess` (qAuth EXA-1047), who has access to one record of your app (`record="project:p_1"`):
+  one table with a row per person or API key and role, saying where each role comes from (given here, a record above, the
+  organization; only the first can be changed here); conditions as labels under the role (dates, days and hours, IP ranges,
+  a rule; "Not now" outside a schedule's hours; expired grants stay listed with **Renew**); **Give access** to a person or
+  API key of the organization with a role the record's type takes and optional conditions; **Edit conditions**; **Take away**
+  after a short confirm. `labels` names records (`{"workspace:ws_1": "Marketing"}`); `roles` and `readOnly` override what qAuth says
+  (`meta.giving` of the access list: the type's roles, the ones the person may give, with their `within` limits; none to give
+  means read-only); a FORBIDDEN answer turns the screen read-only. `Transport` gains an optional `getWithMeta` (the envelope's
+  `meta` beside `data`); without `meta.giving` (an older server) every role is offered. Names and emails appear only when qAuth sends
+  them (the caller may see the organization's people); the screen never reads the member list to fill them in. **Edit conditions** with every condition removed sends
+  `conditions: null` (qAuth removes them; left out, it keeps them). While qAuth has conditions switched off (409
+  `CONDITIONS_DISABLED`, during a rolling deploy) the dialog says so in plain words. Saving unchanged conditions leaves `conditions` out; Edit and Renew only on roles the
+  person may give. The form says that IP ranges and rules are judged only when your backend checks with its organization key,
+  never from an address a browser sends for itself. English and Arabic, right-to-left.
+- **0.20.0** (2026-12-10): `OrgLevels` offers "Add a level" only to a person who holds `org.levels.add` and for an app whose setting lets an organization hold the levels below its own (`lowerLevelsApply`), and says so when the app's setting is what stops it. `mayAddLevel(holdsPermission, lowerLevelsApply)`, `addLevelOffByApp`, `levelRows` (chains and where children sit). Needs the qAuth with EXA-1056 (`canAddLevel` on the org-model read, `lowerLevelsApply` per app).
 - **0.18.0** (2026-12-02): `OrgWaitingChanges` shows a request for a different parent in one app (qAuth EXA-852: "<parent> asks to be your parent in <app>") with **Approve** and **Reject**, and says how it ended (applied, or why not). New `OrgAskToParent({ orgId })`: an Owner or Admin of an organization asks to be the parent of another one in an app, finding it by its exact name; withdraw lists its waiting requests. English and Arabic. New `OrgIdLine({ orgId })` (an organization's id with a Copy button; also on `OrgWaitingChanges`): a lookup by name that meets several organizations of one name asks for the organization's id. Needs the qAuth with `GET /v1/orgs/{id}/app-parent-candidates`.
 - **0.17.0** (2026-12-02): `OrgOrphanedKeys` (an Owner adopts or revokes the keys whose maker left; a key that appoints
   Owners asks for a recent sign-in, shown as "Sign in again" with `onSignInAgain`) and `OrgApiKeys` (the organization's

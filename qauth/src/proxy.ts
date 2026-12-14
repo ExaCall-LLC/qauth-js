@@ -8,7 +8,7 @@
  *   // Next.js route handler app/qauth/[...path]/route.ts
  *   const proxy = qauthProxy({ baseUrl: process.env.QAUTH_URL!, mount: "/qauth",
  *     accessToken: async (req) => (await getSession(req))?.accessToken ?? null });
- *   export const GET = proxy, POST = proxy, PUT = proxy, DELETE = proxy;
+ *   export const GET = proxy, POST = proxy, PUT = proxy, PATCH = proxy, DELETE = proxy;
  *
  * Rules: only qAuth's /v1/me/* and /v1/orgs/* paths, and starting,
  * resending and checking an action verification (never consuming one: that
@@ -55,7 +55,7 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
       return json(404, "RESOURCE_NOT_FOUND", "Not found.");
     }
     const method = req.method.toUpperCase();
-    if (!["GET", "POST", "PUT", "DELETE"].includes(method)) return json(405, "METHOD_NOT_ALLOWED", "Method not allowed.");
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) return json(405, "METHOD_NOT_ALLOWED", "Method not allowed.");
     if (method !== "GET" && req.headers.get("x-qauth-request") !== "1") {
       return json(403, "FORBIDDEN", "Missing the x-qauth-request header.");
     }

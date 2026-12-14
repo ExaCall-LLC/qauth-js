@@ -3,6 +3,7 @@ import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Form
 import { useScreens } from "./context.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
 import { ResetSecondSteps } from "./SecondSteps.js";
+import { OrgHandover } from "./OrgHandover.js";
 import type { MessageKey } from "./i18n.js";
 import { BuiltInRoleCell, CloneRoleButton, OrgUndoLinks, OwnerRules, OwnerWaitingBanner, RemoveMemberButton, useMyId, useOrgModel, useSay } from "./OrgModel.js";
 import { isSelfDemotion, isWaiting, roleChangeBlock, type BuiltIn } from "./modelRules.js";
@@ -23,6 +24,22 @@ interface Member {
   managed: boolean;
   /** owner, admin or member: only with the tenant's new organization model on (EXA-858). */
   builtInRole?: string;
+  /** In an app view (a call from an app, or appId): whether the person may sign in to the app (EXA-1072). */
+  canUse?: boolean;
+}
+/** The app a people screen works in, as qAuth names it with the givable roles (EXA-1072). */
+interface GivableApp {
+  id: string;
+  name: string;
+  apis: string[];
+  limited: boolean;
+  canGiveAccess: boolean;
+}
+/** What inviting answered: an invitation, or (someone already in the organization) access given. */
+interface InviteAnswer {
+  outcome?: "invited" | "access_given";
+  accessGiven?: boolean;
+  notified?: boolean;
 }
 /** A role of the organization and whether the signed-in person may give it (qAuth decides). */
 interface GivableRole {
@@ -109,14 +126,33 @@ function EditRoles({ base, member, roles, onDone }: { base: string; member: Memb
   );
 }
 
-/** The organization's people, and the invitations not yet accepted. */
-export function OrgMembers({ orgId }: { orgId: string }) {
+/**
+ * The organization's people, and the invitations not yet accepted.
+ *
+ * Inside an app (EXA-1072): given `appId` (an API app's id), or when qAuth knows the app from your
+ * backend's token, the screen is the app's own: its people with access and the others in the
+ * organization (with **Give access** where you may), its roles and the organization's, never another
+ * app's. Removing someone there removes their access to this app (and their roles in it); removing
+ * them from the organization is a separate, labelled action for the organization's admins.
+ * Without an app it is exactly the whole-organization screen.
+ */
+export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
-  const members = useLoad<Member[]>(`${base}/members`);
+  const q = appId ? `?app=${encodeURIComponent(appId)}` : "";
+  const members = useLoad<Member[]>(`${base}/members${q}`);
   const invites = useLoad<Invitation[]>(`${base}/invitations`);
-  const givable = useLoad<{ roles: GivableRole[] }>(`${base}/givable-roles`);
+  const givable = useLoad<{ roles: GivableRole[]; app?: GivableApp }>(`${base}/givable-roles${q}`);
   const roles = givable.data?.roles ?? [];
+  // the app view: qAuth names the app (and says what you may do about its access); canUse comes with each person
+  const app = givable.data?.app;
+  const inApp = !!app || (members.data ?? []).some((m) => typeof m.canUse === "boolean");
+  const appIds = app?.apis ?? (appId ? [appId] : []);
+  const appName = app?.name || t("app.thisApp");
+  const orgInfo = useLoad<{ name?: string }>(inApp ? base : null);
+  const orgName = orgInfo.data?.name || t("app.thisOrg");
+  const [tab, setTab] = useState<"with" | "others">("with");
+  const [leaving, setLeaving] = useState<Member | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   // the new organization model (EXA-858): off, or not known yet, this screen is exactly as it was
   const model = useOrgModel(orgId);
@@ -159,6 +195,25 @@ export function OrgMembers({ orgId }: { orgId: string }) {
     afterOwnerChange();
   };
   const everyone = members.data ?? [];
+  // in an app: its people and roles; removing from the organization stays the organization's admins' (the server decides; the screen doesn't offer it to the rest when it knows)
+  const mayRemoveFromOrg = !model.on || callerRole === "owner" || callerRole === "admin";
+  const appRolesOf = (m: Member) => (m.roles ?? []).filter((r) => appIds.includes(r.space));
+  const giveAccess = (m: Member) =>
+    act(
+      async () => {
+        for (const a of appIds) await api.send("PUT", `${base}/apps/${encodeURIComponent(a)}/access/people/${encodeURIComponent(m.id)}`, { allowed: true });
+      },
+      t("app.accessGiven", { name: m.name || m.login, app: appName }),
+    );
+  // removing someone from the app: their roles in it, then (where the organization limits the app) their access. They stay in the organization.
+  const removeFromApp = (m: Member) =>
+    act(
+      async () => {
+        if (appRolesOf(m).length) for (const a of appIds) await api.send("PUT", `${base}/app-roles`, { appId: a, userId: m.id, roleIds: [] });
+        if (app?.limited) for (const a of appIds) await api.send("PUT", `${base}/apps/${encodeURIComponent(a)}/access/people/${encodeURIComponent(m.id)}`, { allowed: false });
+      },
+      t("app.removed", { name: m.name || m.login, app: appName }),
+    );
   const builtInCol: UiColumn<Member>[] = model.on
     ? [{
         field: "builtInRole",
@@ -188,19 +243,32 @@ export function OrgMembers({ orgId }: { orgId: string }) {
       header: "",
       render: (r) => (
         <div style={{ display: "flex", gap: 4 }}>
-          <EditRoles base={base} member={r} roles={roles} onDone={(ok) => act(async () => undefined, ok)} />
-          <ResetPassword base={base} member={r} onDone={(ok) => act(async () => undefined, ok)} />
-          <ResetSecondSteps compact path={`${base}/members/${encodeURIComponent(r.id)}/second-steps`} name={r.name || r.login} onDone={(ok) => act(async () => undefined, ok)} />
-          {model.on ? (
-            <RemoveMemberButton orgId={orgId} person={r} people={everyone} callerRole={callerRole}
-              onDone={(x) => { setMsg(x.msg ?? null); setWaiting(x.waiting ?? null); afterOwnerChange(); }} />
+          {inApp && r.canUse === false ? (
+            // someone in the organization who can't use this app yet: let them in, or leave it
+            app?.canGiveAccess ? <Button size="sm" variant="primary" onClick={() => giveAccess(r)}>{t("app.giveAccess")}</Button> : null
           ) : (
-            <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{t("members.remove")}</Button>
+            <>
+              <EditRoles base={base} member={r} roles={roles} onDone={(ok) => act(async () => undefined, ok)} />
+              <ResetPassword base={base} member={r} onDone={(ok) => act(async () => undefined, ok)} />
+              <ResetSecondSteps compact path={`${base}/members/${encodeURIComponent(r.id)}/second-steps`} name={r.name || r.login} onDone={(ok) => act(async () => undefined, ok)} />
+              {inApp && (app?.limited || appRolesOf(r).length) ? (
+                <Button size="sm" variant="ghost" onClick={() => setLeaving(r)}>{t("app.removeFromApp", { app: appName })}</Button>
+              ) : null}
+            </>
           )}
+          {!inApp || mayRemoveFromOrg ? (
+            model.on ? (
+              <RemoveMemberButton orgId={orgId} person={r} people={everyone} callerRole={callerRole} label={inApp ? t("app.removeFromOrg") : undefined}
+                onDone={(x) => { setMsg(x.msg ?? null); setWaiting(x.waiting ?? null); afterOwnerChange(); }} />
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{inApp ? t("app.removeFromOrg") : t("members.remove")}</Button>
+            )
+          ) : null}
         </div>
       ),
     },
   ];
+  const shown = inApp ? everyone.filter((m) => (tab === "with" ? m.canUse !== false : m.canUse === false)) : everyone;
   const pending = (invites.data ?? []).filter((i) => i.status !== "accepted");
   const state = (i: Invitation) =>
     i.status === "pending" ? (i.expired ? t("invites.expired") : t("invites.waiting")) : i.status === "locked" ? t("invites.locked") : t("invites.revoked");
@@ -231,14 +299,25 @@ export function OrgMembers({ orgId }: { orgId: string }) {
         <Note msg={msg} />
         {waiting ? <Alert tone="warning">{waiting}</Alert> : null}
         {members.error ? <Alert tone="danger">{members.error}</Alert> : null}
-        <div><Invite base={base} roles={roles} onDone={(email) => act(async () => undefined, t("members.invited", { email }))} /></div>
-        {!members.loading && !(members.data ?? []).length ? <EmptyState title={t("common.none")} /> : <Table<Member> data={members.data ?? []} columns={cols} getRowId={(r) => r.id} loading={members.loading} />}
+        <div>
+          <Invite base={base} roles={roles} appName={inApp ? appName : undefined} orgName={orgName}
+            onDone={(email, out) => act(async () => undefined, inviteNote(t, email, appName, out))} />
+        </div>
+        {inApp ? (
+          <SegmentedControl value={tab} onValueChange={(v) => setTab(v as "with" | "others")} aria-label={t("members.title")}
+            options={[{ value: "with", label: t("app.with") }, { value: "others", label: t("app.others", { org: orgName }) }]} />
+        ) : null}
+        {!members.loading && !shown.length ? <EmptyState title={inApp ? (tab === "with" ? t("app.noneWith") : t("app.noneOthers", { org: orgName })) : t("common.none")} /> : <Table<Member> data={shown} columns={cols} getRowId={(r) => r.id} loading={members.loading} />}
       </Section>
+      {!inApp && (!model.on || callerRole === "owner") ? <OrgHandover orgId={orgId} admins={(members.data ?? []).filter((m) => (m.builtInRole ? m.builtInRole === "owner" || m.builtInRole === "admin" : m.role === "admin")).map((m) => ({ id: m.id, login: m.login }))} /> : null}
       {pending.length ? (
         <Section title={t("invites.title")}>
           <Table<Invitation> data={pending} columns={icols} getRowId={(i) => i.id} />
         </Section>
       ) : null}
+      <ConfirmDialog open={!!leaving} onOpenChange={(o) => !o && setLeaving(null)} title={t("app.removeTitle", { name: leaving ? leaving.name || leaving.login : "", app: appName })}
+        description={t("app.removeBody", { name: leaving ? leaving.name || leaving.login : "", app: appName, org: orgName })}
+        confirmLabel={t("app.removeConfirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = leaving; setLeaving(null); if (x) void removeFromApp(x); }} />
       <ConfirmDialog open={!!selfAsk} onOpenChange={(o) => !o && setSelfAsk(null)} title={t("om.self.title")} description={t("om.self.body", { role: selfAsk ? t(`om.role.${selfAsk.role}` as MessageKey) : "" })}
         confirmLabel={t("om.self.confirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = selfRef.current; selfRef.current = null; setSelfAsk(null); if (x) void setBuiltIn(x.m, x.role); }} />
       {model.on && callerRole === "owner" ? <OwnerRules /> : null}
@@ -247,7 +326,14 @@ export function OrgMembers({ orgId }: { orgId: string }) {
   );
 }
 
-function Invite({ base, roles, onDone }: { base: string; roles: GivableRole[]; onDone: (email: string) => void }) {
+/** The message after inviting: an invitation was sent, or (in an app, someone already in the organization) access was given. */
+function inviteNote(t: ReturnType<typeof useScreens>["t"], email: string, app: string, out: InviteAnswer | undefined): string {
+  if (out?.outcome !== "access_given") return t("members.invited", { email });
+  if (!out.accessGiven) return t("app.invite.alreadyHad", { email, app });
+  return t(out.notified ? "app.invite.givenTold" : "app.invite.given", { email, app });
+}
+
+function Invite({ base, roles, appName, orgName, onDone }: { base: string; roles: GivableRole[]; appName?: string; orgName: string; onDone: (email: string, out?: InviteAnswer) => void }) {
   const { t, api } = useScreens();
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -256,9 +342,9 @@ function Invite({ base, roles, onDone }: { base: string; roles: GivableRole[]; o
   const send = async () => {
     setErr(null);
     try {
-      await api.send("POST", `${base}/invitations`, { email, roleIds: picked });
+      const out = await api.send<InviteAnswer>("POST", `${base}/invitations`, { email, roleIds: picked });
       setOpen(false), setEmail(""), setPicked([]);
-      onDone(email);
+      onDone(email, out);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -267,6 +353,7 @@ function Invite({ base, roles, onDone }: { base: string; roles: GivableRole[]; o
     <Dialog open={open} onOpenChange={setOpen} trigger={<Button variant="primary">{t("members.add")}</Button>} title={t("members.add")}
       footer={<Button variant="primary" onClick={send} disabled={!email.trim()}>{t("common.continue")}</Button>}>
       {err ? <Alert tone="danger">{err}</Alert> : null}
+      {appName ? <p style={{ margin: 0, fontSize: 13, opacity: 0.8 }}>{t("app.inviteHint", { app: appName, org: orgName })}</p> : null}
       <FormField label={t("common.email")} required><TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></FormField>
       <FormField label={t("roles.title")}><RolePicker roles={roles} value={picked} onChange={setPicked} /></FormField>
     </Dialog>

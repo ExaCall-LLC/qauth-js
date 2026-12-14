@@ -10,6 +10,8 @@ export async function fakeIssuer({ issuer = ISSUER, algs = ["RS256", "ES256", "E
   const published = new Set();
   const calls = { discovery: 0, jwks: 0, other: [] };
   let down = false;
+  const routes = new Map(); // href (no query) -> async (url, init) => Response
+  let discoveryExtra = {};
 
   async function addKey(kid, alg = "RS256", { publish = true } = {}) {
     const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
@@ -29,11 +31,17 @@ export async function fakeIssuer({ issuer = ISSUER, algs = ["RS256", "ES256", "E
         issuer: discoveryIssuer ?? issuer,
         jwks_uri: `${issuer}/oauth/v2/keys`,
         id_token_signing_alg_values_supported: algs,
+        ...discoveryExtra,
       });
     }
     if (url.href === `${issuer}/oauth/v2/keys`) {
       calls.jwks++;
       return Response.json({ keys: [...published].map((k) => keys.get(k).jwk) });
+    }
+    const route = routes.get(url.origin + url.pathname);
+    if (route) {
+      calls.other.push(url.href);
+      return route(url, init);
     }
     calls.other.push(url.href);
     return new Response("not found", { status: 404 });
@@ -64,6 +72,12 @@ export async function fakeIssuer({ issuer = ISSUER, algs = ["RS256", "ES256", "E
       for (const k of kids) published.add(k);
     },
     jwks: () => ({ keys: [...published].map((k) => keys.get(k).jwk) }),
+    /** Answer requests to this address (no query) with fn(url, init). */
+    route: (href, fn) => routes.set(href, fn),
+    /** Add fields to the discovery document. */
+    setDiscovery: (extra) => {
+      discoveryExtra = extra;
+    },
     setDown: (v) => {
       down = v;
     },

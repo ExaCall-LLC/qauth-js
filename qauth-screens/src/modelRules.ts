@@ -16,6 +16,8 @@ export interface OrgModelRead {
   newOrgModel: boolean;
   /** The signed-in person's built-in role here (empty for a key, or a person who is not a member). */
   builtInRole?: string;
+  /** The person holds `org.levels.add` here (the built-in Owner and Admin do). */
+  canAddLevel?: boolean;
 }
 
 /** The caller's built-in role as a known value (anything else is "no role": nothing is allowed). */
@@ -124,10 +126,67 @@ export interface OrgAppLevels {
   childrenFollow: boolean;
   /** What "add a level" would give it: the level directly below its lowest (empty: it holds the lowest). */
   nextLevel?: string;
+  /** The app lets an organization hold the levels below its own (the API's setting); `false`: "add a level" is refused. */
+  lowerLevelsApply?: boolean;
 }
 
-/** Owners and Admins add a level; only Owners turn "children follow" on or off. */
-export const mayAddLevel = (callerRole: string | undefined) => callerRole === "owner" || callerRole === "admin";
+/**
+ * "Add a level" needs the organization permission `org.levels.add` (`canAddLevel` of the org-model read;
+ * the built-in Owner and Admin hold it) and an app whose setting lets an organization hold the levels
+ * below its own (`lowerLevelsApply`; unknown counts as on: the server decides). Only Owners turn
+ * "children follow" on or off.
+ */
+export const mayAddLevel = (holdsPermission: boolean | undefined, lowerLevelsApply: boolean | undefined) => holdsPermission === true && lowerLevelsApply !== false;
+
+/** Whether a missing "add a level" is the app's setting (not the person's rights). */
+export const addLevelOffByApp = (holdsPermission: boolean | undefined, lowerLevelsApply: boolean | undefined) => holdsPermission === true && lowerLevelsApply === false;
+
+/** A level of an app, top first by depth. */
+export interface RowLevel {
+  id: string;
+  name: string;
+  depth: number;
+}
+
+/** One organization of an app, as far as the level rows need. */
+export interface RowOrg {
+  orgId: string;
+  name: string;
+  parentOrgId?: string;
+  levels: string[];
+}
+
+export type LevelRowState =
+  /** This organization holds it (`children`: its children holding it too, when it sits directly below another level it holds: a chain). */
+  | { kind: "mine"; children?: string[]; childMore?: number }
+  | { kind: "others"; holders: string[]; more: number }
+  /** Not held, directly below a level this organization holds: its children sit here (the ones holding it, named). */
+  | { kind: "below"; children: string[]; childMore: number }
+  | { kind: "none" };
+
+const NAMES_SHOWN = 2;
+
+/** An app's levels top to bottom for one organization: which it holds (chains included), which others hold, where children sit. */
+export function levelRows(levels: RowLevel[], orgId: string, orgs: RowOrg[]): { level: RowLevel; state: LevelRowState }[] {
+  const ordered = [...levels].sort((a, b) => a.depth - b.depth);
+  const mine = orgs.find((o) => o.orgId === orgId);
+  const held = ordered.map((l, i) => (mine?.levels.includes(l.name) ? i : -1)).filter((i) => i >= 0);
+  const lowest = held.length ? Math.max(...held) : -1;
+  const kids = orgs.filter((o) => o.parentOrgId === orgId);
+  return ordered.map((level, i) => {
+    const here = kids.filter((o) => o.levels.includes(level.name)).map((o) => o.name);
+    const cut = { children: here.slice(0, NAMES_SHOWN), childMore: Math.max(0, here.length - NAMES_SHOWN) };
+    if (mine?.levels.includes(level.name)) return { level, state: held.includes(i - 1) && here.length ? { kind: "mine", ...cut } : { kind: "mine" } };
+    const holders = orgs.filter((o) => o.orgId !== orgId && o.levels.includes(level.name)).map((o) => o.name);
+    if (holders.length) return { level, state: { kind: "others", holders: holders.slice(0, NAMES_SHOWN), more: Math.max(0, holders.length - NAMES_SHOWN) } };
+    if (lowest >= 0 && i === lowest + 1) {
+      const all = kids.map((o) => o.name);
+      return { level, state: { kind: "below", children: all.slice(0, NAMES_SHOWN), childMore: Math.max(0, all.length - NAMES_SHOWN) } };
+    }
+    if (held.includes(i - 1)) return { level, state: { kind: "below", ...cut } };
+    return { level, state: { kind: "none" } };
+  });
+}
 export const mayChildrenFollow = (callerRole: string | undefined) => callerRole === "owner";
 
 // ---- waiting changes ----------------------------------------------------------------

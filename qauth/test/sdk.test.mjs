@@ -14,6 +14,12 @@ import { QAuth, QAuthError, qauthProxy, isFreshStepUp, stepUpParams, keyMay, wat
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 let proc;
 let seed;
+// the access token of cafe-admin's sign-in to the app "cid-live" (a JWT naming its client and session, as the
+// engine's do; tools/sdk-testserver knows it): the one token here that may end a session of its own (EXA-1095)
+// the Omni web app's token of cafe-admin (client "omni-web", no sid): its own devices (EXA-1095)
+const jwtLike = (c) => ["{\"alg\":\"none\"}", JSON.stringify(c)].map((x) => Buffer.from(x).toString("base64url")).join(".") + ".sig"; // built at run time
+const OMNI_TOKEN = jwtLike({ sub: "cafe-admin", client_id: "omni-web" });
+const LIVE_TOKEN = jwtLike({ sub: "cafe-admin", client_id: "cid-live", sid: "sess-cafe-admin-1" });
 
 before(async () => {
   // a built binary, never `go run` (killing `go run` leaves its child alive)
@@ -370,11 +376,21 @@ test("my account: security, password, authenticator with proof, recovery codes, 
   assert.equal(codes.codes.length, 10);
   assert.equal((await me.account.recoveryCodes({ password: "Brand-new-pass-1!", code: "123456" })).codes.length, 10);
   assert.deepEqual(await me.account.authenticator.remove({ password: "Brand-new-pass-1!", code: "123456" }), { removed: true });
-  const s = await me.account.sessions.list();
-  assert.equal(s.items.length, 2);
-  await assert.rejects(me.account.sessions.end("sess-cafe-admin-1"), (e) => e.status === 404);
-  assert.deepEqual(await me.account.sessions.end(s.items[0].id), { removed: true });
-  assert.deepEqual(await me.account.sessions.endAll(), { removed: true, count: 1 });
+  // a product's token lists and ends only its own client's sessions (EXA-1095): shop-admin's two browser
+  // sessions were signed in by no app here
+  assert.equal((await me.account.sessions.list()).items.length, 0);
+  await assert.rejects(me.account.sessions.end("sess-shop-admin-1"), (e) => e.status === 403 && e.code === "NOT_YOUR_SESSION");
+  await assert.rejects(me.account.sessions.end("sess-cafe-admin-1"), (e) => e.status === 404); // another person's
+  // cafe-admin's token of the app "cid-live" (a JWT naming its client)
+  const app = qauth().as(LIVE_TOKEN).account;
+  const own = await app.sessions.list();
+  assert.deepEqual(own.items.map((x) => x.id), ["sess-cafe-admin-1"]);
+  await assert.rejects(app.sessions.end("sess-cafe-admin-2"), (e) => e.status === 403 && e.code === "NOT_YOUR_SESSION");
+  await assert.rejects(app.sessions.end("sess-shop-admin-1"), (e) => e.status === 404); // another person's
+  // signing out everywhere asks the person to confirm it's them
+  await assert.rejects(app.sessions.endAll(), (e) => e.status === 403 && e.code === "CONFIRM_NEEDED" && e.data.password === true);
+  await assert.rejects(app.sessions.endAll({ password: "nope" }), (e) => e.status === 422);
+  assert.deepEqual(await me.account.sessions.endAll({ password: "Brand-new-pass-1!" }), { removed: true, count: 2 });
 });
 
 test("single sign-on: each app reads its own rules on a shared session", async () => {
@@ -416,7 +432,13 @@ test("the screens' proxy: allowed paths only, CSRF header on writes, the session
   assert.equal(r.status, 404, "consume is the backend's own call");
   r = await at("/qauth/v1/me/sessions", { method: "DELETE" });
   assert.equal(r.status, 403, "a write without the CSRF header");
+  // signing out everywhere from the product's page needs the person to confirm it's them (EXA-1095): this
+  // person's second step is a phone and the test server can't send codes by SMS, so it is refused outright
   r = await at("/qauth/v1/me/sessions", { method: "DELETE", headers: { "x-qauth-request": "1" } });
+  assert.equal(r.status, 422);
+  assert.match((await r.json()).error.message, /codes by SMS can't be sent/);
+  // /ui/signout is the way out then; and the confirm step through the proxy is covered by the screens' tests
+  r = await at("/qauth/v1/me/sessions", { method: "GET" });
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("set-cookie"), null);
 });
@@ -462,7 +484,7 @@ test("a role change shows at once (qAuth drops its kept answers; SDK cache off)"
 });
 
 test("my devices: list with counts, approve a TV code, rename, pairing code, sign out; org admins end devices", async () => {
-  const me = qauth().as("cafe-admin-token");
+  const me = qauth().as(OMNI_TOKEN);
   let list = await me.account.devices.list({ app: seed.app, session: "laptop-1" });
   assert.equal(list.devices.length, 1);
   assert.equal(list.devices[0].name, "Office laptop");
@@ -490,7 +512,7 @@ test("my devices: list with counts, approve a TV code, rename, pairing code, sig
   const renamed = await me.account.devices.update(tv.id, { name: "Bedroom TV", shared: true });
   assert.equal(renamed.name, "Bedroom TV");
   assert.equal(renamed.shared, true);
-  await assert.rejects(me.account.devices.pairingCode(seed.app), (e) => e.status === 403 && e.code === "FRESH_SIGN_IN_REQUIRED"); // no client named
+  await assert.rejects(qauth().as("cafe-admin-token").account.devices.pairingCode(seed.app), (e) => e.status === 403 && e.code === "FRESH_SIGN_IN_REQUIRED"); // no client named
   const pc = await me.account.devices.pairingCode(seed.app, { clientId: "omni-web" });
   assert.match(pc.code, /^[A-HJ-NP-Z2-9]{8}$/);
   assert.ok(!pc.url.includes(pc.code), "a pairing code never sits in a link");
@@ -501,7 +523,9 @@ test("my devices: list with counts, approve a TV code, rename, pairing code, sig
   await assert.rejects(qauth().as("shop-admin-token").org(seed.shop).members.devices("cafe-admin"), (e) => e.status === 403 || e.status === 404);
   assert.equal((await cafe.members.endDevice("cafe-admin", tv.id)).removed, true);
   await assert.rejects(me.account.devices.signOutAll({ type: "computer" }), (e) => e.status === 400); // which one is mine?
-  assert.equal((await me.account.devices.signOutAll({ type: "computer", includeCurrent: true })).count, 1);
+  // across apps: the person confirms it's them (EXA-1095)
+  await assert.rejects(me.account.devices.signOutAll({ type: "computer", includeCurrent: true }), (e) => e.status === 403 && e.code === "CONFIRM_NEEDED");
+  assert.equal((await me.account.devices.signOutAll({ type: "computer", includeCurrent: true }, { password: "Pass-cafe-admin-1!" })).count, 1);
   assert.equal((await me.account.devices.list()).devices.length, 0);
 });
 
@@ -537,7 +561,7 @@ test("instant sign-out: the screens' proxy passes the session's stream through a
 });
 
 test("instant sign-out: watchIdle on qAuth's stream ends the moment the session is signed out elsewhere", async () => {
-  const me = qauth().as("cafe-admin-token").account;
+  const me = qauth().as(LIVE_TOKEN).account;
   const sid = "sess-cafe-admin-1";
   const ended = [];
   let opened = 0;

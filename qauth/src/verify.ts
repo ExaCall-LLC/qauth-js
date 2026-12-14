@@ -42,10 +42,18 @@ const DEFAULT_ALGS = ["RS256", "ES256", "EdDSA"];
 export interface VerifierOptions {
   /** Accepted issuers (`iss`), exactly as the tokens carry them, e.g. https://acme.qapps.dev */
   issuers: string | string[];
-  /** Clients whose tokens are accepted (checked against `client_id`). At least one. */
-  clientIds: string[];
+  /** Clients whose tokens are accepted (checked against `client_id`). At least one, unless `acceptAgents` is set. */
+  clientIds?: string[];
   /** Also require this audience (any of them, when several). Unset = any audience: only `clientIds` restricts. */
   audience?: string | string[];
+  /**
+   * Also accept the signed access tokens AI agents get for your MCP server (an API registered in qAuth
+   * with an MCP resource URL): set `audience` to that URL and `issuers` to the tenant's issuer;
+   * `clientIds` may then be empty. An agent token carries an `act` claim (RFC 8693) naming the agent's
+   * client. Agents register their own clients, so for them `clientIds` is not checked, the audience is
+   * (`audience` is required with this option, and `issuers` must be exactly one: your tenant's issuer). Every other token is checked as before.
+   */
+  acceptAgents?: boolean;
   /** Leeway for exp/nbf/iat in seconds. Default 60. */
   clockToleranceSeconds?: number;
   /** Narrow the algorithms further (public-key ones only). Default: what the issuer's discovery publishes. */
@@ -77,6 +85,16 @@ export interface Identity {
   subject: string;
   /** The client the token was issued to. */
   clientId: string;
+  /** True when the token was made for an AI agent acting for the person (only with `acceptAgents`); `clientId` is then the agent's client. */
+  agent?: boolean;
+  /** For an agent token: the organization the person chose when they let the agent in; it acts for them there only. */
+  org?: string;
+  /**
+   * For an agent token: the person's permissions in your API in `org`, as they were when the token was made
+   * (at most ten minutes ago). `undefined` means the token does not carry them (qAuth leaves the claim out
+   * past 2048 bytes): ask `GET /v1/me/permissions` with the agent's token. `[]` means the person holds none.
+   */
+  permissions?: string[];
   issuer: string;
   /**
    * Not set for qAuth access tokens: they carry no `sid` (a token with one is
@@ -110,14 +128,19 @@ export class Verifier {
   constructor(private readonly o: VerifierOptions) {
     const iss = typeof o?.issuers === "string" ? [o.issuers] : (o?.issuers ?? []);
     if (!iss.length || iss.some((i) => !i)) throw new Error("Verifier: at least one issuer is required");
-    if (!o.clientIds?.length || o.clientIds.some((c) => !c)) throw new Error("Verifier: at least one client id is required");
+    if (o.acceptAgents && iss.length !== 1) throw new Error("Verifier: acceptAgents needs exactly one issuer (your tenant's issuer, pinned)");
+    if (o.acceptAgents && !(Array.isArray(o.audience) ? o.audience.length : o.audience)) {
+      throw new Error("Verifier: acceptAgents needs an audience (your MCP server's resource URL)");
+    }
+    if (o.clientIds?.some((c) => !c)) throw new Error("Verifier: a client id is empty");
+    if (!o.clientIds?.length && !o.acceptAgents) throw new Error("Verifier: at least one client id is required");
     if (o.algorithms?.some((a) => !ASYMMETRIC.has(a))) throw new Error("Verifier: only public-key algorithms are allowed");
     if (o.algorithms && !o.algorithms.length) throw new Error("Verifier: algorithms must not be empty");
     for (const i of iss) {
       if (!secureUrl(i)) throw new Error(`Verifier: issuer ${i} must be an https:// address (http:// only for localhost)`);
     }
     this.issuers = new Set(iss);
-    this.clients = new Set(o.clientIds);
+    this.clients = new Set(o.clientIds ?? []);
     this.f = o.fetch ?? globalThis.fetch.bind(globalThis);
     this.leeway = o.clockToleranceSeconds ?? 60;
     this.narrow = o.algorithms;
@@ -165,15 +188,64 @@ export class Verifier {
     if (ID_TOKEN_CLAIMS.some((c) => c in payload)) throw refuse(TokenErrorCode.NotAccessToken, "This is not an access token.");
     const client = typeof payload.client_id === "string" && payload.client_id ? payload.client_id : undefined;
     if (!client) throw refuse(TokenErrorCode.WrongClient, "The access token names no client (client_id).");
-    if (!this.clients.has(client)) throw refuse(TokenErrorCode.WrongClient, "The access token was issued to an app this service does not accept.");
+    const act = payload.act as { sub?: unknown } | undefined;
+    const agent = !!this.o.acceptAgents && typeof act === "object" && act !== null && typeof act.sub === "string" && act.sub === client;
+    if (!agent && !this.clients.has(client)) throw refuse(TokenErrorCode.WrongClient, "The access token was issued to an app this service does not accept.");
     return {
       subject: payload.sub as string,
       clientId: client,
+      ...(agent ? { agent: true } : {}),
+      ...(agent && typeof payload.org === "string" ? { org: payload.org } : {}),
+      ...(agent && Array.isArray(payload.permissions) ? { permissions: payload.permissions.filter((p): p is string => typeof p === "string") } : {}),
       issuer: iss,
       expiresAt: new Date((payload.exp as number) * 1000),
       claims: payload,
       token,
     };
+  }
+
+  /**
+   * Check a signed token that is NOT an access token (an ID token or a
+   * back-channel logout token): signature (public-key algorithms the issuer
+   * publishes), exact issuer, audience and expiry. `types` lists the header
+   * `typ` values accepted (lower case; "" = no typ at all). Resolves to the
+   * claims; throws QAuthError. The caller checks the claims that are its own
+   * (nonce, events, ...).
+   */
+  async verifySigned(token: string, o: { audience: string; types: string[] }): Promise<JWTPayload> {
+    if (!token) throw refuse(TokenErrorCode.Missing, "No token was sent.");
+    let iss: unknown;
+    let alg: unknown;
+    let typ: unknown;
+    try {
+      iss = decodeJwt(token).iss;
+      ({ alg, typ } = decodeProtectedHeader(token));
+    } catch (e) {
+      throw refuse(TokenErrorCode.Malformed, "The token is not a signed token.", e);
+    }
+    if (typeof alg !== "string" || !ASYMMETRIC.has(alg)) {
+      throw refuse(TokenErrorCode.BadSignature, "The token is not signed with a public-key algorithm.");
+    }
+    const t = typeof typ === "string" ? typ.toLowerCase() : "";
+    if (typ !== undefined && typeof typ !== "string") throw refuse(TokenErrorCode.Malformed, "The token's type is not text.");
+    if (!o.types.includes(t)) throw refuse(TokenErrorCode.NotAccessToken, "This is not the kind of token expected here.");
+    if (typeof iss !== "string" || !this.issuers.has(iss)) {
+      throw refuse(TokenErrorCode.WrongIssuer, "The token is from an issuer this service does not accept.");
+    }
+    const ik = await this.issuerKeys(iss);
+    try {
+      const { payload } = await jwtVerify(token, ik.keys, {
+        issuer: iss,
+        audience: o.audience,
+        algorithms: ik.algorithms,
+        requiredClaims: ["exp", "iat"],
+        clockTolerance: this.leeway,
+        currentDate: this.o.now?.(),
+      });
+      return payload;
+    } catch (e) {
+      throw mapJoseError(e);
+    }
   }
 
   /**
@@ -383,6 +455,25 @@ function answerFor(e: QAuthError): { status: number; headers: Record<string, str
   const message = status === 401 ? "Please sign in." : e.message;
   const body = JSON.stringify({ success: false, status, message: e.code, error: { code: e.code, message } });
   return { status, headers, body };
+}
+
+/** The code of the refusal `requireAgentPermission` throws when the token carries no permissions list. */
+export const PermissionsNotCarried = "PERMISSIONS_NOT_CARRIED";
+
+/**
+ * Check that the person an AI agent acts for holds `permission` in your API, in the organization they chose
+ * (the token's `permissions` claim). Throws a 403 `FORBIDDEN` QAuthError when they don't (or the token is no
+ * agent's or names no organization), and a 403 `PERMISSIONS_NOT_CARRIED` one when the token does not carry the
+ * list: qAuth leaves it out past 2048 bytes. Then call `GET /v1/me/permissions` with the agent's token (it
+ * answers for the token's organization) and decide from that. The claim is as old as the token (at most ten
+ * minutes); qAuth re-checks the person's access every time the agent refreshes.
+ */
+export function requireAgentPermission(identity: Identity | undefined, permission: string): void {
+  if (!identity || !identity.agent || !identity.org) throw new QAuthError(403, "FORBIDDEN", "This is not an AI agent's token for an organization.");
+  if (identity.permissions === undefined) {
+    throw new QAuthError(403, PermissionsNotCarried, "The token does not carry the person's permissions (the list was too long): ask GET /v1/me/permissions with this token.");
+  }
+  if (!identity.permissions.includes(permission)) throw new QAuthError(403, "FORBIDDEN", "The person has not given this permission here.");
 }
 
 /**
