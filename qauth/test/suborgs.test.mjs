@@ -29,3 +29,28 @@ test("subOrgs.create without adminEmail sends none; byExternalId filters the lis
   assert.equal(page.items.length, 1);
   assert.deepEqual(q2.calls[0], { method: "GET", path: "/v1/orgs/p1/suborgs", query: { externalId: "x 1" }, body: undefined });
 });
+
+test("subOrgs.inviteFirstAdmin, resendFirstAdmin and cancelFirstAdmin (EXA-1137)", async () => {
+  const q = fake({ orgId: "c 1", adminExisting: false, invited: true, invitationId: "inv-1" });
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q.fetch }).org("p1");
+  const out = await org.subOrgs.inviteFirstAdmin("c 1", "boss@x.test");
+  assert.equal(out.invited, true);
+  assert.equal(out.invitationId, "inv-1");
+  await org.subOrgs.resendFirstAdmin("c 1");
+  await org.subOrgs.cancelFirstAdmin("c 1");
+  assert.deepEqual(q.calls[0], { method: "POST", path: "/v1/orgs/p1/suborgs/c%201/first-admin", query: {}, body: { email: "boss@x.test" } });
+  assert.deepEqual(q.calls[1], { method: "POST", path: "/v1/orgs/p1/suborgs/c%201/first-admin/resend", query: {}, body: undefined });
+  assert.deepEqual(q.calls[2], { method: "DELETE", path: "/v1/orgs/p1/suborgs/c%201/first-admin", query: {}, body: undefined });
+});
+
+test("subOrgs.inviteFirstAdmin sends the idempotency key header only when asked", async () => {
+  const seen = [];
+  const f = async (input, init) => {
+    seen.push(new Headers(init?.headers).get("idempotency-key"));
+    return new Response(JSON.stringify({ success: true, status: 201, data: { orgId: "c1", invited: true } }), { status: 201, headers: { "content-type": "application/json" } });
+  };
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: f }).org("p1");
+  await org.subOrgs.inviteFirstAdmin("c1", "a@x.test", { idempotencyKey: "retry-1" });
+  await org.subOrgs.inviteFirstAdmin("c1", "a@x.test");
+  assert.deepEqual(seen, ["retry-1", null]);
+});

@@ -249,6 +249,19 @@ export interface CreatedSubOrg {
   invited?: boolean;
 }
 
+/** What naming a child's first admin did (`subOrgs.inviteFirstAdmin`, `resendFirstAdmin`). */
+export interface FirstAdmin {
+  orgId: string;
+  /** Set when the email already had an account: it became the child's Owner at once. */
+  userId?: string;
+  adminExisting: boolean;
+  /** A new person was emailed an invitation; they become the child's Owner when they accept. The link never comes back to you. */
+  invited?: boolean;
+  invitationId?: string;
+  expiresAt?: string;
+  warnings?: string[];
+}
+
 /** A member's password reset: `updated`; `emailed` is always false (kept for compatibility). */
 export interface PasswordReset {
   updated: boolean;
@@ -1219,6 +1232,25 @@ export class OrgClient {
      */
     create: (s: NewSubOrg, opts: { idempotencyKey?: string } = {}): Promise<CreatedSubOrg> =>
       this.t.call("POST", this.p("/suborgs"), s, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+    /**
+     * Name the first admin of a direct child that has none: the one narrow
+     * thing a parent's own key (`qauth:org:suborgs`) may do for a child's
+     * people. An existing account becomes the child's Owner at once; a new
+     * person is emailed an invitation that makes them Owner when they accept.
+     * 409 `admin_exists` once the child has an admin, 409 `invite_pending`
+     * while an invitation waits; 404 for a child that is not a direct child.
+     * With `idempotencyKey` a retry answers the first answer, with no second email.
+     */
+    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string } = {}): Promise<FirstAdmin> =>
+      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+    /**
+     * A new link and seven more days for the child's pending first-admin
+     * invitation (emailed to the person only; the old link stops working).
+     * 404 when none is pending.
+     */
+    resendFirstAdmin: (childId: string): Promise<FirstAdmin> => this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin/resend`)),
+    /** Withdraw the child's pending first-admin invitation. 404 when none is pending. */
+    cancelFirstAdmin: (childId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/suborgs/${seg(childId)}/first-admin`)),
   };
 
   /**
