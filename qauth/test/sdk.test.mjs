@@ -151,10 +151,12 @@ test("API keys: create (secret once), list, validate, revoke", async () => {
   const q = qauth();
   // with an app's token: one proof, never a new sign-in (EXA-1181): a token that names no app is refused; a recent sign-in is the proof on its own
   await assert.rejects(q.as("shop-admin-token").org(seed.shop).apiKeys.create({ name: "Stale", apps: [seed.app] }),
-    (e) => e.status === 403 && e.code !== "FRESH_SIGN_IN_REQUIRED");
+    (e) => e.status === 403 && e.code !== "FRESH_SIGN_IN_REQUIRED"); // an opaque token: refused, never sent to sign in again (EXA-1181)
   const org = q.as(seed.freshTokens["shop-admin"]).org(seed.shop);
   const in30 = new Date(Date.now() + 30 * 86400000).toISOString();
-  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app] }), (e) => e.status === 422);
+  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app], password: "Pass-shop-admin-1!" }), (e) => e.status === 422); // an end date or noExpiry is required
+  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app], expiresAt: in30, noExpiry: true }), (e) => e.status === 422);
+  // a sign-in just now is the proof: no password asked
   const minted = await org.apiKeys.create({ name: "Billing sync", apps: [seed.app], expiresAt: in30 });
   assert.ok(minted.secret.length > 20);
   assert.equal(minted.key.name, "Billing sync");
@@ -167,6 +169,18 @@ test("API keys: create (secret once), list, validate, revoke", async () => {
   assert.equal((await q.validateKey(minted.secret, { app: "another-app" })).valid, false);
   await org.apiKeys.revoke(minted.key.id);
   assert.equal((await q.validateKey(minted.secret)).valid, false);
+});
+
+test("API keys: options, and a key that never ends (EXA-1176)", async () => {
+  const org = qauth().as(seed.freshTokens["shop-admin"]).org(seed.shop);
+  const o = await org.apiKeys.options();
+  assert.equal(o.maxDays, 365);
+  assert.equal(o.neverOk, true);
+  assert.ok(Array.isArray(o.permissions) && Array.isArray(o.powers) && o.apis.every((a) => a.maxDays === 365));
+  assert.ok(o.permissions.every((p) => p.apiName && typeof p.canGive === "boolean"));
+  const never = await org.apiKeys.create({ name: "Forever", permissions: [seed.permission], noExpiry: true });
+  assert.equal(never.key.expiresAt, undefined);
+  await org.apiKeys.revoke(never.key.id);
 });
 
 test("API keys hold permissions; validateKey says what a key may do", async () => {

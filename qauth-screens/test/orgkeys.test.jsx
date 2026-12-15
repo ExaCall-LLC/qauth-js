@@ -3,9 +3,14 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QAuthScreens, OrgOrphanedKeys, OrgApiKeys, ScreenError } from "../dist/index.js";
 import { keysAr, keysEn } from "../dist/i18nKeys.js";
-import { KEY_DAYS, adoptBodyKey, adoptNeedsFresh, canCreate, canRevokeHere, daysToPause, errorWordsKey, expiryFromDays, keyState, powerNames } from "../dist/orgKeysRules.js";
+import { adoptBodyKey, adoptNeedsFresh, canCreate, canRevokeHere, daysToPause, defaultEnd, endBody, errorWordsKey, expiryChoices, expiryFromDays, itemsOf, keyState, pickSections, powerNames, tickEnabled } from "../dist/orgKeysRules.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView ??= () => {};
+Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.releasePointerCapture ??= () => {};
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+const openSelect = (d) => act(async () => { const t = d.querySelector('[role="combobox"]'); t.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })); t.click(); });
 
 function fakeTransport(routes, onSend) {
   const calls = [];
@@ -74,12 +79,15 @@ describe("the rules", () => {
     expect(daysToPause("2026-12-05T12:00:00Z", now)).toBe(3);
     expect(daysToPause("2026-11-01T00:00:00Z", now)).toBe(0);
   });
-  it("a new key needs a name, a permission and an end date; only keys an app made are revoked here", () => {
-    const ok = { name: "A", permissions: ["p1"], days: 90, busy: false };
+  it("a new key needs a name, a permission or power and an end (a day count or never); only keys an app made are revoked here", () => {
+    const ok = { name: "A", permissions: ["p1"], powers: [], end: 90, busy: false };
     expect(canCreate(ok)).toBe(true);
+    expect(canCreate({ ...ok, permissions: [], powers: ["org.read"] })).toBe(true);
+    expect(canCreate({ ...ok, end: "never" })).toBe(true);
     expect(canCreate({ ...ok, name: " " })).toBe(false);
     expect(canCreate({ ...ok, permissions: [] })).toBe(false);
-    expect(canCreate({ ...ok, days: 0 })).toBe(false);
+    expect(canCreate({ ...ok, end: 0 })).toBe(false);
+    expect(canCreate({ ...ok, end: null })).toBe(false);
     expect(canCreate({ ...ok, busy: true })).toBe(false);
     // the server decides which keys the calling app may revoke (revocableHere); the screen never maps ids
     expect(canRevokeHere({ revocableHere: true })).toBe(true);
@@ -92,7 +100,37 @@ describe("the rules", () => {
     expect(errorWordsKey(422, "X")).toBe("okeys.err.refused");
     expect(errorWordsKey(undefined, undefined)).toBe("");
     expect(expiryFromDays(30, new Date("2026-12-02T00:00:00Z"))).toBe("2027-01-01T00:00:00.000Z");
-    expect(KEY_DAYS.every((d) => d > 0)).toBe(true);
+  });
+  it("the end choices come from what the server says: nothing fixed, Never only when it is allowed", () => {
+    expect(expiryChoices(365, true)).toEqual([30, 90, 180, 365, "never"]);
+    expect(expiryChoices(365, false)).toEqual([30, 90, 180, 365]);
+    expect(expiryChoices(45, false)).toEqual([30, 45]);
+    expect(expiryChoices(10, false)).toEqual([10]);
+    expect(expiryChoices(700, true)).toEqual([30, 90, 180, 365, 700, "never"]);
+    expect(defaultEnd(expiryChoices(365, true))).toBe(90);
+    expect(defaultEnd(expiryChoices(45, false))).toBe(45);
+    expect(defaultEnd(expiryChoices(10, false))).toBe(10);
+    expect(endBody("never")).toEqual({ noExpiry: true });
+    expect(Date.parse(endBody(365).expiresAt)).toBeGreaterThan(Date.now() + 364 * 86_400_000);
+  });
+  it("the picker groups per API, then per permission group; the organization's own permissions are last; what you don't hold can't be ticked", () => {
+    const o = {
+      permissions: [
+        { id: "b1", key: "invoices:read", name: "Read invoices", group: "Billing", apiId: "api2", apiName: "qPhone", canGive: true },
+        { id: "a1", key: "jobs:run", name: "Run jobs", group: "Jobs", apiId: "api1", apiName: "Portal", canGive: true },
+        { id: "a2", key: "jobs:read", name: "Read jobs", group: "Jobs", apiId: "api1", apiName: "Portal", canGive: false },
+        { id: "a3", key: "reports", name: "Reports", group: "Reports", apiId: "api1", apiName: "Portal", canGive: true },
+      ],
+      powers: [{ key: "org.people.invite", name: "Invite people", group: "People", canGive: true }, { key: "org.roles.define", name: "Define roles", group: "Roles", canGive: false }],
+    };
+    const sections = pickSections(o);
+    expect(sections.map((s) => s.id)).toEqual(["api1", "api2", "org"]);
+    expect(sections[0].groups.map((g) => [g.name, g.items.map((i) => i.value)])).toEqual([["Jobs", ["a1", "a2"]], ["Reports", ["a3"]]]);
+    expect(pickSections(o, ["api2"]).map((s) => s.id)).toEqual(["api2", "org"]);
+    expect(itemsOf(sections, "power").map((i) => i.value)).toEqual(["org.people.invite", "org.roles.define"]);
+    const a2 = itemsOf(sections, "permission").find((i) => i.value === "a2");
+    expect(tickEnabled(a2, [])).toBe(false);
+    expect(tickEnabled(a2, ["a2"])).toBe(true);
   });
 });
 
@@ -194,7 +232,12 @@ describe("the organization's API keys", () => {
     { id: "b", name: "Made in the Console", prefix: "qak_bbb", permissions: [], effectivePowers: ["org.read", "org.owners.manage"], expiresAt: "2099-01-01T00:00:00Z", revocableHere: false },
     { id: "c", name: "Paused one", prefix: "qak_ccc", permissions: [], effectivePowers: [], pausedAt: "2026-12-01T00:00:00Z", revocableHere: false },
   ];
-  const routes = { [`${base}/api-keys`]: keys, [`${base}/org-permissions`]: names, [`${base}/apps/app1/permissions`]: [{ id: "p1", key: "jobs:run", name: "Run jobs" }, { id: "p2", key: "jobs:read", name: "Read jobs" }] };
+  const options = {
+    permissions: [{ id: "p1", key: "jobs:run", name: "Run jobs", group: "Jobs", apiId: "app1", apiName: "Portal", canGive: true }, { id: "p2", key: "jobs:read", name: "Read jobs", group: "Jobs", apiId: "app1", apiName: "Portal", canGive: true }],
+    powers: [{ key: "org.people.invite", name: "Invite people", group: "People", canGive: true }, { key: "org.roles.define", name: "Define roles", group: "Roles", canGive: false }],
+    apis: [{ apiId: "app1", apiName: "Portal", maxDays: 365 }], maxDays: 365, neverOk: true,
+  };
+  const routes = { [`${base}/api-keys`]: keys, [`${base}/org-permissions`]: names, [`${base}/key-options?apps=app1`]: options };
 
   it("shows each key as what it allows, revoke only where the server allows it", async () => {
     const el = await render(<QAuthScreens transport={fakeTransport(routes)}><OrgApiKeys orgId="o1" appId="app1" /></QAuthScreens>);
@@ -216,7 +259,7 @@ describe("the organization's API keys", () => {
     expect(d.textContent).not.toContain("made in the qAuth Console");
   });
 
-  it("makes a key from the API permissions only: no scopes, no powers, an end date, and what 'confirm it's you' asks", async () => {
+  it("makes a key from API permissions: no scopes, no powers unless ticked, an end date, and what 'confirm it's you' asks", async () => {
     const tr = fakeTransport(routes, (m, p, b) => {
       if (p.endsWith("/api-keys") && m === "POST" && !b.password) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "boss@shop.test", password: true, code: false, passkey: false });
       return { secret: "qak_secret_value" };
@@ -242,6 +285,81 @@ describe("the organization's API keys", () => {
     expect("scopes" in post || "powers" in post || "fromRole" in post).toBe(false);
     expect(Date.parse(post.expiresAt)).toBeGreaterThan(Date.now());
     expect([...lastDialog().querySelectorAll("input")].some((i) => i.value === "qak_secret_value")).toBe(true);
+  });
+
+  it("the new-key form: a section per API with its groups, the organization's own permissions last, the limit from the server, Never", async () => {
+    const two = {
+      ...options,
+      permissions: [...options.permissions, { id: "q1", key: "calls:read", name: "Read calls", group: "Calls", apiId: "app2", apiName: "qPhone", canGive: true }],
+      apis: [...options.apis, { apiId: "app2", apiName: "qPhone", maxDays: 365 }],
+    };
+    const r2 = { ...routes, [`${base}/key-options?apps=app1,app2`]: two };
+    const tr = fakeTransport(r2, () => ({ secret: "qak_s" }));
+    const el = await render(<QAuthScreens transport={tr}><OrgApiKeys orgId="o1" appIds={["app1", "app2"]} /></QAuthScreens>);
+    // one list of keys, loaded once, and one options call for both APIs
+    expect(tr.calls.filter((c) => c[1] === `${base}/api-keys`).length).toBe(1);
+    expect(tr.calls).toContainEqual(["GET", `${base}/key-options?apps=app1,app2`]);
+    expect(tr.calls.filter((c) => c[1].includes("/apps/")).length).toBe(0);
+    await act(async () => button(el, "New API key").click());
+    await wait();
+    let d = lastDialog();
+    const legends = [...d.querySelectorAll("legend")].map((l) => l.textContent);
+    expect(legends).toEqual(["Portal", "qPhone", "Organization (qAuth)"]);
+    for (const s of ["Jobs", "Calls", "People", "Run jobs", "Read calls", "Invite people"]) expect(d.textContent).toContain(s);
+    // what the person doesn't hold is shown but can't be ticked
+    const roles = [...d.querySelectorAll("label")].find((l) => l.textContent.includes("Define roles"));
+    expect(roles.querySelector('[role="checkbox"], input[type="checkbox"]').disabled || roles.querySelector('[role="checkbox"]')?.getAttribute("aria-disabled") === "true" || roles.querySelector('[role="checkbox"]')?.hasAttribute("data-disabled")).toBe(true);
+    // the end: only what the server says, with Never
+    const ends = d.querySelector('[role="combobox"], select');
+    expect(d.textContent).toContain("up to 365 days, or never end");
+    await act(async () => setValue(d.querySelector("input[type=text], input:not([type])"), "Both"));
+    const box = (text) => [...d.querySelectorAll("label")].find((l) => l.textContent.includes(text)).querySelector('[role="checkbox"], input[type="checkbox"]');
+    await act(async () => box("Run jobs").click());
+    await act(async () => box("Read calls").click());
+    await act(async () => box("Invite people").click());
+    expect(ends).not.toBeNull();
+    await act(async () => button(d, "Create key").click());
+    await wait();
+    const post = tr.calls.filter((c) => c[0] === "POST" && c[1] === `${base}/api-keys`).pop()[2];
+    expect(post.permissions.sort()).toEqual(["p1", "q1"]);
+    expect(post.powers).toEqual(["org.people.invite"]);
+    expect(Date.parse(post.expiresAt)).toBeGreaterThan(Date.now());
+  });
+
+  it("a lowered limit: only the choices within it, and no Never", async () => {
+    const low = { ...options, maxDays: 45, neverOk: false, apis: [{ apiId: "app1", apiName: "Portal", maxDays: 45 }] };
+    const el = await render(<QAuthScreens transport={fakeTransport({ ...routes, [`${base}/key-options?apps=app1`]: low })}><OrgApiKeys orgId="o1" appId="app1" /></QAuthScreens>);
+    await act(async () => button(el, "New API key").click());
+    await wait();
+    const d = lastDialog();
+    expect(d.textContent).toContain("The longest it may last is 45 days.");
+    expect(d.textContent).not.toContain("never end");
+    await openSelect(d);
+    await wait();
+    const text = document.body.textContent;
+    expect(text).toContain("45 days");
+    expect(text).not.toContain("365 days");
+    expect(text).not.toContain("Never");
+  });
+
+  it("Never sends noExpiry, no end date", async () => {
+    const tr = fakeTransport(routes, () => ({ secret: "qak_s" }));
+    const el = await render(<QAuthScreens transport={tr}><OrgApiKeys orgId="o1" appId="app1" /></QAuthScreens>);
+    await act(async () => button(el, "New API key").click());
+    await wait();
+    const d = lastDialog();
+    await act(async () => setValue(d.querySelector("input[type=text], input:not([type])"), "Forever"));
+    await act(async () => d.querySelectorAll('[role="checkbox"], input[type="checkbox"]')[0].click());
+    await openSelect(d);
+    await wait();
+    const never = [...document.querySelectorAll('[role="option"], option')].find((o) => o.textContent.trim() === "Never");
+    expect(never).toBeTruthy();
+    await act(async () => never.click());
+    await act(async () => button(lastDialog(), "Create key").click());
+    await wait();
+    const post = tr.calls.filter((c) => c[0] === "POST" && c[1] === `${base}/api-keys`).pop()[2];
+    expect(post.noExpiry).toBe(true);
+    expect("expiresAt" in post).toBe(false);
   });
 
   it("Arabic and right-to-left", async () => {

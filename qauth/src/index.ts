@@ -655,6 +655,42 @@ export type UpdatePersonalToken = {
   noExpiry?: boolean;
 } & Proof;
 
+/** One API permission a key made by your app may carry. */
+export interface KeyPermissionChoice {
+  id: string;
+  key: string;
+  name: string;
+  group: string;
+  apiId: string;
+  apiName: string;
+  levelName?: string;
+  /** False when the person doesn't hold it (no escalation). */
+  canGive: boolean;
+}
+/** One of the organization's own qAuth permissions a key may carry. */
+export interface KeyPowerChoice {
+  key: string;
+  name: string;
+  group: string;
+  canGive: boolean;
+}
+/** One API's limit on keys made from an app. */
+export interface KeyApiLimit {
+  apiId: string;
+  apiName: string;
+  maxDays: number;
+}
+/** What a key made by your app may carry and how long it may live. */
+export interface KeyOptions {
+  permissions: KeyPermissionChoice[];
+  powers: KeyPowerChoice[];
+  apis: KeyApiLimit[];
+  /** The latest end a new key may have, in days (the strictest of the APIs). */
+  maxDays: number;
+  /** A key may also never end. */
+  neverOk: boolean;
+}
+
 export interface NewApiKey {
   name: string;
   /** API permission ids the key may use (never more than you hold; only the organization's own levels' and floating ones). */
@@ -668,10 +704,14 @@ export interface NewApiKey {
   /** App ids the key is for; the org must be able to use each of them. */
   apps?: string[];
   /**
-   * Required when your app mints the key (the organization API): at most the
-   * API's limit (default 90 days), else 422.
+   * Required when your app mints the key (the organization API), unless
+   * `noExpiry`: at most the API's limit (default 365 days), else 422.
    */
   expiresAt?: string;
+  /** The key never ends. Accepted while no API of the key lowers the limit below 365 days (`apiKeys.options().neverOk`); never with `expiresAt`. */
+  noExpiry?: boolean;
+  /** The organization's own qAuth permissions the key carries (`apiKeys.options().powers`): never more than the person holds, never the Owners power. */
+  powers?: string[];
   /**
    * The person confirms it's them (403 CONFIRM_NEEDED says which to ask):
    * their password, plus a code from their authenticator app or by SMS.
@@ -1410,6 +1450,8 @@ export class OrgClient {
   readonly apiKeys = {
     list: (): Promise<Page<ApiKey>> => this.t.list(this.p("/api-keys")),
     create: (k: NewApiKey): Promise<MintedApiKey> => this.t.call("POST", this.p("/api-keys"), k),
+    /** What a key made by your app may carry (your app's APIs' permissions, the organization's own qAuth powers, what the person may give) and how long it may live. */
+    options: (apps?: string[]): Promise<KeyOptions> => this.t.call("GET", this.p("/key-options"), undefined, apps?.length ? { apps: apps.join(",") } : undefined),
     revoke: (keyId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/api-keys/${seg(keyId)}`)),
     /** Change the name, permissions and end date of a key your app made; removing works on its next use. */
     update: (keyId: string, u: UpdateApiKey): Promise<ApiKey> => this.t.call("PATCH", this.p(`/api-keys/${seg(keyId)}`), u),

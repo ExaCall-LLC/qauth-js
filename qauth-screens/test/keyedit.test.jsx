@@ -115,7 +115,7 @@ describe("the screens", () => {
     { id: "k1", name: "Made by this app", prefix: "qak_a", permissions: ["p1"], effectivePowers: [], expiresAt: "2099-01-01T00:00:00Z", revocableHere: true },
     { id: "k2", name: "Off key", prefix: "qak_b", permissions: ["p1"], effectivePowers: [], expiresAt: "2099-01-01T00:00:00Z", revocableHere: true, disabledAt: "2026-12-01T00:00:00Z" },
   ];
-  const routes = { [`${base}/api-keys`]: keys, [`${base}/org-permissions`]: [], [`${base}/apps/app1/permissions`]: [{ id: "p1", key: "jobs:run", name: "Run jobs" }, { id: "p2", key: "jobs:read", name: "Read jobs" }] };
+  const routes = { [`${base}/api-keys`]: keys, [`${base}/org-permissions`]: [], [`${base}/key-options?apps=app1`]: { permissions: [{ id: "p1", key: "jobs:run", name: "Run jobs", group: "", apiId: "app1", apiName: "Portal", canGive: true }, { id: "p2", key: "jobs:read", name: "Read jobs", group: "", apiId: "app1", apiName: "Portal", canGive: true }], powers: [], apis: [], maxDays: 365, neverOk: true } };
 
   it("an app's key: the off one says so, offers On; adding a permission asks to confirm it's you", async () => {
     const tr = fakeTransport(routes, (m, p, b) => {

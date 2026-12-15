@@ -20,8 +20,12 @@ their account and their organization without ever seeing qAuth:
   `<OrgUndoLinks orgId />`; `useOrgModel(orgId)` says whether the model is on and the person's role;
 - `<OrgOrphanedKeys orgId />`: keys whose maker left the organization or lost the right that made them possible
   (new organization model): an Owner adopts or revokes each one;
-- `<OrgApiKeys orgId appId />`: the organization's API keys, for its Owners and Admins: each key as what it allows,
-  a new key from the app's API permissions (a fresh sign-in, "confirm it's you", an end date), revoke;
+- `<OrgApiKeys orgId appId? appIds? />`: the organization's API keys, for its Owners and Admins: each key as what it allows
+  (listed once), a new key (one proof at most: a recent sign-in or "confirm it's you"), revoke. `appIds` (or the one-app
+  `appId`): the APIs' app ids it is for. The picker has a section per API, then per permission group, then the
+  organization's own qAuth permissions ("Organization (qAuth)": people, roles, activity), limited to what the person holds. The end is
+  what the server allows (up to the API's limit, 365 days by default, or "Never"); nothing is fixed in the screen.
+  Needs qAuth with `GET /v1/orgs/{id}/key-options`;
 - `<RecordAccess orgId record="project:p_1" app? labels? roles? readOnly? />`: who has access to one record of your app:
   one table of every role (given here, from a record above, from the organization), **Give access** to a person or an API key
   of the organization (optionally with conditions: dates, days and hours, IP ranges, a rule), **Edit conditions**, **Renew** an
@@ -105,6 +109,7 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.27.0** (2026-12-15): `<OrgApiKeys>` handles several APIs in one screen and drops the "guardian" limits (qAuth EXA-1176). New `appIds` (the apps whose APIs it is for; `appId` still works): one key list, one picker with a section per API and per permission group. A key may also carry the organization's own qAuth permissions (a section "Organization (qAuth)"), only what the person holds (anything else is shown greyed). The end choices come from the server: up to the API's limit (365 days by default; the strictest of the APIs), and **Never** when the server allows it; Edit offers "Never ends" the same way. English and Arabic. Needs qAuth with `GET /v1/orgs/{id}/key-options` (reads what to offer, instead of `GET /v1/orgs/{id}/apps/{app}/permissions`).
 - **0.26.0** (2026-12-14): second-step ways in `<MyAccount>` (qAuth EXA-1160). A "Ways to confirm it's you" section lists text message, WhatsApp, phone call, email, authenticator app and recovery codes with the person's state, marks the preferred way and lets them make another one preferred (`PUT /v1/me/second-step/preferred`; asks "confirm it's you" in place, never a forced sign-in); the phone section shows a number an admin or an app set as "not confirmed yet" and, where the apps don't let people set their own number, says so instead of the add form. English and Arabic. Needs the qAuth with these routes; older ones simply show no ways section. Additive.
 - **0.25.1** (2026-12-15): `<OrgApiKeys>` never sends the person to sign in again (qAuth EXA-1181): switching a key back on asks "confirm it's you" in place, like making one; a recent sign-in to the app is enough on its own. Needs qAuth with EXA-1181.
 - **0.25.0** (2026-12-13): hand over an organization's admin role (qAuth EXA-1100). New `<OrgHandover orgId admins? />`, also shown inside `<OrgMembers>` (outside an app view; for the organization's Owners with the new model, for admins and managers otherwise, and nothing at all for a person qAuth refuses): the waiting handover with a Cancel button, or a dialog that names the new admin and chooses what happens to the current admins when they first sign in. English and Arabic. Additive. New `<MyHandovers />` (inside `<MyAccount>`): the pending item where a named person with an account accepts or declines; `<OrgHandover>` shows the awaiting-approval and awaiting-accept states.

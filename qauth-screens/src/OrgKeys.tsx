@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Section, useConfirm, useLoad } from "./shared.js";
-import { KEY_DAYS, adoptBodyKey, canCreate, canRevokeHere, daysToPause, errorWordsKey, expiryFromDays, keyState, powerNames } from "./orgKeysRules.js";
+import { adoptBodyKey, canCreate, canRevokeHere, daysToPause, defaultEnd, endBody, expiryChoices, itemsOf, keyState, pickSections, powerNames, tickEnabled, type KeyEnd, type KeyOptionsLike, type PickSection } from "./orgKeysRules.js";
 import { EditKeyDialog, SwitchKeyDialog, useWords } from "./KeyEdit.js";
 import { canEdit, switchAction } from "./keyEditRules.js";
 import type { MessageKey } from "./i18n.js";
@@ -178,31 +178,31 @@ interface OrgKey {
   /** The server says the calling app made this key, so it may revoke it. */
   revocableHere?: boolean;
 }
-interface AppPermission {
-  id: string;
-  key: string;
-  name: string;
-  group?: string;
-}
 interface MintedKey {
   secret: string;
 }
 
 /**
  * The organization's API keys for the Owners and Admins of the organization:
- * the keys it has (each as what it allows), a new key from this app's API
- * permissions, and revoke. A key made here is limited like every key made
- * from an app (its own API only, one proof: a recent sign-in or "confirm it's you", an
- * end date): keys with qAuth powers (people, roles, activity) and keys copied
- * from a role are made in the Console. appId: this app's API.
+ * the keys it has (each as what it allows, listed once), a new key, and revoke.
+ * What a new key may carry and how long it may live come from the server
+ * (`GET /v1/orgs/{id}/key-options`): the permissions of this app's APIs, one
+ * section per API and per permission group; the organization's own qAuth
+ * permissions as their own section, limited to what the person holds; and the
+ * longest end (or "never"). A key made here is limited like every key made from
+ * an app: its own APIs only, one proof (a recent sign-in or "confirm it's you").
+ * appIds: the APIs' app ids this screen is for (appId, the one-app form, still works).
  */
-export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
+export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: string; appIds?: string[] }) {
   const { t, api, locale } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
+  const ids = [...new Set([...(appIds ?? []), ...(appId ? [appId] : [])])];
   const keys = useLoad<OrgKey[]>(`${base}/api-keys`);
   const known = useLoad<PowerName[]>(`${base}/org-permissions`);
   const { confirm, dialog } = useConfirm();
-  const appPerms = useLoad<AppPermission[]>(`${base}/apps/${encodeURIComponent(appId)}/permissions`);
+  const options = useLoad<KeyOptionsLike>(`${base}/key-options${ids.length ? `?apps=${ids.map(encodeURIComponent).join(",")}` : ""}`);
+  const opts = options.data;
+  const apiSections = pickSections({ permissions: opts?.permissions ?? [], powers: [] }, ids);
   const [editing, setEditing] = useState<OrgKey | null>(null);
   const [switching, setSwitching] = useState<OrgKey | null>(null);
   const rows = keys.data ?? [];
@@ -264,14 +264,15 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
   return (
     <Section title={t("okeys.title")} hint={t("okeys.hint")}>
       {keys.error ? <Alert tone="danger">{keys.error}</Alert> : null}
-      <div><NewKey base={base} appId={appId} onDone={() => keys.reload()} /></div>
+      <div><NewKey base={base} ids={ids} options={opts} loadError={options.error} onDone={() => keys.reload()} /></div>
       {!keys.loading && !keys.error && !rows.length ? <EmptyState title={t("okeys.none")} /> : <Table<OrgKey> data={rows} columns={cols} getRowId={(r) => r.id} loading={keys.loading} />}
       {editing ? (
         <EditKeyDialog
           k={editing}
           url={`${base}/api-keys/${encodeURIComponent(editing.id)}`}
-          label={(id) => (appPerms.data ?? []).find((p) => p.id === id)?.name || (appPerms.data ?? []).find((p) => p.id === id)?.key || ""}
-          picker={(value, onChange) => <PermissionList list={appPerms.data ?? []} value={value} onChange={onChange} />}
+          allowNone={opts?.neverOk === true}
+          label={(id) => itemsOf(apiSections, "permission").find((p) => p.value === id)?.label ?? ""}
+          picker={(value, onChange) => <PermissionList sections={apiSections} value={value} onChange={onChange} />}
           onClose={() => setEditing(null)}
           onDone={() => keys.reload()}
         />
@@ -290,40 +291,65 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
   );
 }
 
-/** The API permissions a key may be given, as ticks; ones the key has that aren't listed stay as they are. */
-function PermissionList({ list, value, onChange }: { list: AppPermission[]; value: string[]; onChange: (v: string[]) => void }) {
+/**
+ * The permissions a key may be given, as ticks: a section per API (its name),
+ * then per permission group; the organization's own qAuth permissions are the
+ * last section. What the person doesn't hold is shown but can't be ticked (no
+ * escalation); one the key already has can always be unticked. `kind` limits
+ * which ticks `value` is about (the edit dialog changes API permissions only).
+ */
+function PermissionList({ sections, value, onChange, kind = "permission" }: { sections: PickSection[]; value: string[]; onChange: (v: string[]) => void; kind?: "permission" | "power" }) {
+  const { t } = useScreens();
+  const shown = sections.filter((s) => s.groups.some((g) => g.items.some((i) => i.kind === kind)));
   return (
-    <div style={{ display: "grid", gap: 6 }}>
-      {list.map((p) => (
-        <label key={p.id} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-          <span style={{ flexShrink: 0, display: "inline-flex" }}>
-            <Checkbox checked={value.includes(p.id)} onCheckedChange={(v) => onChange(v === true ? [...value, p.id] : value.filter((x) => x !== p.id))} aria-label={p.name || p.key} />
-          </span>
-          <span>{p.name || p.key}</span>
-        </label>
+    <div style={{ display: "grid", gap: 12 }}>
+      {shown.map((sec) => (
+        <fieldset key={sec.id} style={{ border: 0, margin: 0, padding: 0, display: "grid", gap: 6 }}>
+          {shown.length > 1 || sec.id === "org" ? <legend style={{ padding: 0, fontWeight: 600, fontSize: 14, marginBottom: 4 }}>{sec.id === "org" ? t("okeys.group.org") : sec.title}</legend> : null}
+          {sec.groups.map((g) => (
+            <Fragment key={g.name}>
+              {g.name ? <div style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>{g.name}</div> : null}
+              {g.items.filter((i) => i.kind === kind).map((p) => {
+                const on = tickEnabled(p, value);
+                return (
+                  <label key={p.value} style={{ display: "flex", gap: 8, alignItems: "flex-start", opacity: on ? 1 : 0.6 }} title={on ? undefined : t("okeys.notHeld")}>
+                    <span style={{ flexShrink: 0, display: "inline-flex" }}>
+                      <Checkbox checked={value.includes(p.value)} disabled={!on} onCheckedChange={(v) => onChange(v === true ? [...value, p.value] : value.filter((x) => x !== p.value))} aria-label={p.label} />
+                    </span>
+                    <span>{p.label}{on ? null : <span style={{ fontSize: 12, opacity: 0.8 }}> · {t("okeys.notHeld")}</span>}</span>
+                  </label>
+                );
+              })}
+            </Fragment>
+          ))}
+        </fieldset>
       ))}
     </div>
   );
 }
 
-function NewKey({ base, appId, onDone }: { base: string; appId: string; onDone: () => void }) {
+function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: string[]; options: KeyOptionsLike | undefined; loadError: string | null; onDone: () => void }) {
   const { t, api } = useScreens();
   const words = useWords();
-  const perms = useLoad<AppPermission[]>(`${base}/apps/${encodeURIComponent(appId)}/permissions`);
   const { confirm, dialog } = useConfirm();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [picked, setPicked] = useState<string[]>([]);
-  const [daysChoice, setDays] = useState<number>(90);
+  const [perms, setPerms] = useState<string[]>([]);
+  const [powers, setPowers] = useState<string[]>([]);
+  const [endChoice, setEnd] = useState<KeyEnd | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const reset = () => (setName(""), setPicked([]), setDays(90), setSecret(null), setErr(null));
+  const reset = () => (setName(""), setPerms([]), setPowers([]), setEnd(null), setSecret(null), setErr(null));
+  const sections = pickSections(options ?? { permissions: [], powers: [] }, ids);
+  const choices = options ? expiryChoices(options.maxDays, options.neverOk) : [];
+  const end = endChoice ?? (choices.length ? defaultEnd(choices) : null);
   const create = async () => {
+    if (end === null) return;
     setErr(null);
     setBusy(true);
     try {
-      const out = await confirm((p) => api.send<MintedKey>("POST", `${base}/api-keys`, { name: name.trim(), permissions: picked, expiresAt: expiryFromDays(daysChoice), ...(p ?? {}) }), t("okeys.new"));
+      const out = await confirm((p) => api.send<MintedKey>("POST", `${base}/api-keys`, { name: name.trim(), permissions: perms, ...(powers.length ? { powers } : {}), ...endBody(end), ...(p ?? {}) }), t("okeys.new"));
       if (out) {
         setSecret(out.secret);
         onDone();
@@ -334,7 +360,6 @@ function NewKey({ base, appId, onDone }: { base: string; appId: string; onDone: 
       setBusy(false);
     }
   };
-  const list = perms.data ?? [];
   return (
     <>
       <Dialog
@@ -343,7 +368,7 @@ function NewKey({ base, appId, onDone }: { base: string; appId: string; onDone: 
         trigger={<Button variant="primary">{t("okeys.new")}</Button>}
         title={t("okeys.new")}
         description={t("okeys.newHint")}
-        footer={secret ? <Button variant="primary" onClick={() => (setOpen(false), reset())}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void create()} disabled={!canCreate({ name, permissions: picked, days: daysChoice, busy })}>{t("okeys.create")}</Button>}
+        footer={secret ? <Button variant="primary" onClick={() => (setOpen(false), reset())}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void create()} disabled={!canCreate({ name, permissions: perms, powers, end, busy })}>{t("okeys.create")}</Button>}
       >
         {secret ? (
           <div style={{ display: "grid", gap: 10 }}>
@@ -356,22 +381,18 @@ function NewKey({ base, appId, onDone }: { base: string; appId: string; onDone: 
             {err ? <Alert tone="danger">{err}</Alert> : null}
             <FormField label={t("common.name")} required><TextInput value={name} onChange={(e) => setName(e.target.value)} /></FormField>
             <FormField label={t("okeys.perms")}>
-              {perms.error ? <Alert tone="danger">{perms.error}</Alert> : !list.length && !perms.loading ? <span style={{ fontSize: 13, opacity: 0.75 }}>{t("okeys.permsNone")}</span> : (
-                <div style={{ display: "grid", gap: 6 }}>
-                  {list.map((p) => (
-                    <label key={p.id} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-                      <span style={{ flexShrink: 0, display: "inline-flex" }}>
-                        <Checkbox checked={picked.includes(p.id)} onCheckedChange={(v) => setPicked(v ? [...picked, p.id] : picked.filter((x) => x !== p.id))} aria-label={p.name || p.key} />
-                      </span>
-                      <span>{p.name || p.key}</span>
-                    </label>
-                  ))}
+              {loadError ? <Alert tone="danger">{loadError}</Alert> : !sections.length && options ? <span style={{ fontSize: 13, opacity: 0.75 }}>{t("okeys.permsNone")}</span> : (
+                <div style={{ display: "grid", gap: 12 }}>
+                  <PermissionList sections={sections} value={perms} onChange={setPerms} kind="permission" />
+                  <PermissionList sections={sections} value={powers} onChange={setPowers} kind="power" />
                 </div>
               )}
             </FormField>
-            <FormField label={t("okeys.expires")} hint={t("okeys.expiresHint")}>
-              <Select value={String(daysChoice)} onValueChange={(v) => setDays(Number(v))} options={KEY_DAYS.map((d) => ({ value: String(d), label: t("okeys.days", { n: d }) }))} aria-label={t("okeys.expires")} />
-            </FormField>
+            {choices.length && end !== null ? (
+              <FormField label={t("okeys.expires")} hint={options?.neverOk ? t("okeys.expiresHintNever", { n: options.maxDays }) : t("okeys.expiresHint", { n: options?.maxDays ?? 0 })}>
+                <Select value={String(end)} onValueChange={(v) => setEnd(v === "never" ? "never" : Number(v))} options={choices.map((d) => ({ value: String(d), label: d === "never" ? t("okeys.never") : t("okeys.days", { n: d }) }))} aria-label={t("okeys.expires")} />
+              </FormField>
+            ) : null}
           </div>
         )}
       </Dialog>
