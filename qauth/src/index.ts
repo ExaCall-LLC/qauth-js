@@ -921,6 +921,8 @@ export interface RecordAccessRow {
   conditions?: RecordConditions;
   /** The conditions have run out (e.g. `validUntil` passed): the role no longer applies. */
   expired?: boolean;
+  /** The person is deactivated: the role stays given but counts for nothing until they are reactivated. */
+  deactivated?: boolean;
 }
 
 /** A role the caller may give on a record; `within`: the conditions it may be given only inside. */

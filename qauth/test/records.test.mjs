@@ -171,7 +171,7 @@ test("records: qauth.records.*(org, …) is the same call as qauth.org(org).reco
 test("records.access.grant sends conditions and returns them as stored; list rows carry conditions and expired", async () => {
   const conditions = { validUntil: "2027-01-31T23:59:59Z", ipRanges: ["203.0.113.0/24"], rule: "attrs.amount < 10000" };
   const stored = { ...conditions, schedule: { timeZone: "Asia/Riyadh", windows: [{ days: ["sun", "mon"], from: "08:00", to: "17:00" }] } };
-  const row = { subject: { type: "user", id: "u1", name: "Ann" }, role: "Builder", on: "project:p_1", inherited: false, conditions: stored, expired: true };
+  const row = { subject: { type: "user", id: "u1", name: "Ann" }, role: "Builder", on: "project:p_1", inherited: false, conditions: stored, expired: true, deactivated: true };
   const q = fake((c) => (c.method === "PUT" ? { granted: true, created: false, conditions: stored } : [row]));
   const org = new QAuth({ baseUrl: BASE, fetch: q.fetch, apiKey: "k" }).org("o1");
 
