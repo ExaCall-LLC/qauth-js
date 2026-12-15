@@ -2092,8 +2092,24 @@ export interface KeyCheck {
     expiresAt?: string | null;
     /** The app whose token minted the key; null for keys made in qAuth's Console or Portal. */
     createdVia?: KeyCreatedVia | null;
+    /**
+     * The key has an address list (qAuth never says which addresses). The
+     * answer holds for the `clientIp` you gave only; absent for a key without one.
+     */
+    addressLimited?: boolean;
   };
 }
+
+/**
+ * Codes of a key refused because of the address it was used from (status 401,
+ * thrown by `validateKey`). They are not wrong-key attempts: don't count them as such.
+ */
+export const KeyAddressErrorCode = {
+  /** The key has an address list and the address given is not on it: the customer used the key from another place. */
+  NotAllowed: "IP_NOT_ALLOWED",
+  /** The key has an address list and no usable address was given (none, or one that cannot be read): the product's own fault. */
+  Required: "IP_REQUIRED",
+} as const;
 
 /** Whether a checked key may use one permission of one API. */
 export function keyMay(check: KeyCheck, apiId: string, permission: string): boolean {
@@ -2346,10 +2362,32 @@ export class QAuth {
    * Revoked or expired keys answer valid=false. `app` limits the check to one
    * of your apps. With `keyCacheSeconds` set, answers (valid or not) are kept
    * that long, keyed on a hash of the key (the key itself is never stored).
+   *
+   * `clientIp` (EXA-1293) is the address of the caller who presented the key,
+   * as YOUR OWN trusted proxy saw it, never a header the caller can set.
+   * qAuth reads it only for a key with an address list (`key.addressLimited`):
+   * the key is then refused unless the address is on the list, by throwing a
+   * QAuthError with status 401 and code `KeyAddressErrorCode.NotAllowed` (the
+   * customer used the key from another place), or `.Required` when no usable
+   * address was given (none, or one that cannot be read: your own fault) (never kept in the cache; not a wrong-key
+   * attempt). A key without a list ignores it. The cache keeps one answer per
+   * key for a key without a list, and one per key and address for one with a list.
    */
-  async validateKey(apiKey: string, opts: { app?: string } = {}): Promise<KeyCheck> {
+  async validateKey(apiKey: string, opts: { app?: string; clientIp?: string } = {}): Promise<KeyCheck> {
     if (!apiKey) return { valid: false };
-    const check = await this.keys.get(`${await sha256(apiKey)}\n${opts.app ?? ""}`, () => this.checkKey(apiKey, opts));
+    const base = `${await sha256(apiKey)}\n${opts.app ?? ""}`;
+    let ip = (opts.clientIp ?? "").trim();
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+    if (mapped) ip = mapped[1]; // an IPv4-mapped address is the IPv4 one
+    // an answer that holds for every address (the key has no list)
+    const kept = this.keys.peek(base);
+    const check =
+      kept ??
+      (await this.keys.get(`${base}\nip:${ip}`, async () => {
+        const c = await this.checkKey(apiKey, { app: opts.app, clientIp: ip });
+        if (!(c.valid && c.key?.addressLimited)) this.keys.put(base, c);
+        return c;
+      }));
     // answers are shared through the cache: hand out a copy of the claims
     return check.claims ? { ...check, claims: structuredClone(check.claims) } : check;
   }
@@ -2359,12 +2397,14 @@ export class QAuth {
     this.keys.forget("");
   }
 
-  private async checkKey(apiKey: string, opts: { app?: string }): Promise<KeyCheck> {
+  private async checkKey(apiKey: string, opts: { app?: string; clientIp?: string }): Promise<KeyCheck> {
     const headers: Record<string, string> = { "x-api-key": apiKey };
     if (opts.app) headers["x-qauth-app"] = opts.app;
+    if (opts.clientIp) headers["x-qauth-client-ip"] = opts.clientIp;
     try {
       return await new Transport(this.base, this.f, this.timeoutMs, headers).call<KeyCheck>("POST", "/auth/validate");
     } catch (e) {
+      if (e instanceof QAuthError && e.status === 401 && (e.code === KeyAddressErrorCode.NotAllowed || e.code === KeyAddressErrorCode.Required)) throw e;
       if (e instanceof QAuthError && e.status === 401) return { valid: false };
       throw e;
     }

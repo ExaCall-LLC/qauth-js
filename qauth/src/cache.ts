@@ -30,6 +30,17 @@ export class TtlCache<T> {
     return p;
   }
 
+  /** The kept value for `key`, without asking anyone. */
+  peek(key: string): T | undefined {
+    const hit = this.items.get(key);
+    return hit && hit.until > this.now() ? hit.value : undefined;
+  }
+
+  /** Keep `value` under `key` now (when the cache is on). */
+  put(key: string, value: T): void {
+    if (this.ttlMs > 0) this.set(key, value);
+  }
+
   /** Drop every entry whose key starts with `prefix` ("" = everything). */
   forget(prefix: string): void {
     for (const k of this.items.keys()) if (k.startsWith(prefix)) this.items.delete(k);

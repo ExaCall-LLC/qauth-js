@@ -381,8 +381,14 @@ test("my account: security, password, authenticator with proof, recovery codes, 
   const start = await me.account.authenticator.start({ password: "Brand-new-pass-1!" });
   assert.match(start.uri, /^otpauth:/);
   await me.account.authenticator.verify("123456");
-  await assert.rejects(me.account.authenticator.remove({ code: "123456" }), (e) => e.status === 403); // the password too
-  await assert.rejects(me.account.authenticator.remove({ password: "nope", code: "123456" }), (e) => e.status === 422);
+  // the second step is the one proof (EXA-1179): no second password, and the password never stands in for it
+  await assert.rejects(me.account.authenticator.remove({}), (e) => e.status === 403);
+  await assert.rejects(me.account.authenticator.remove({ password: "Brand-new-pass-1!" }), (e) => e.status === 403);
+  await assert.rejects(me.account.authenticator.remove({ code: "000000" }), (e) => e.status === 422);
+  // a code alone removes it; a password sent along is not asked for, so a wrong one changes nothing
+  assert.deepEqual(await me.account.authenticator.remove({ password: "nope", code: "123456" }), { removed: true });
+  await me.account.authenticator.start({ password: "Brand-new-pass-1!" });
+  await me.account.authenticator.verify("123456");
   await assert.rejects(me.account.recoveryCodes(), (e) => e.status === 403); // always confirmed, the first codes too
   const codes = await me.account.recoveryCodes({ password: "Brand-new-pass-1!", code: "123456" });
   assert.equal(codes.codes.length, 10);
@@ -445,10 +451,16 @@ test("the screens' proxy: allowed paths only, CSRF header on writes, the session
   r = await at("/qauth/v1/me/sessions", { method: "DELETE" });
   assert.equal(r.status, 403, "a write without the CSRF header");
   // signing out everywhere from the product's page needs the person to confirm it's them (EXA-1095): this
-  // person's second step is a phone and the test server can't send codes by SMS, so it is refused outright
+  // person's second step is a phone and the test server can't send codes by SMS, so there is no way to
+  // confirm: a plain reason, never a confirm screen that can't succeed. This token names no client, so
+  // there is no sign-in a recent one could be read from and signing in again would not help: 422 with the
+  // reason (it is 403 FRESH_SIGN_IN_REQUIRED only where signing in again makes the same call work)
   r = await at("/qauth/v1/me/sessions", { method: "DELETE", headers: { "x-qauth-request": "1" } });
   assert.equal(r.status, 422);
-  assert.match((await r.json()).error.message, /codes by SMS can't be sent/);
+  const refused = await r.json();
+  assert.equal(refused.error.code, "VALIDATION_ERROR");
+  assert.equal(refused.data.reason, "no_way");
+  assert.match(refused.error.message, /codes by SMS can't be sent/);
   // /ui/signout is the way out then; and the confirm step through the proxy is covered by the screens' tests
   r = await at("/qauth/v1/me/sessions", { method: "GET" });
   assert.equal(r.status, 200);
