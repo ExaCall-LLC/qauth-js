@@ -456,7 +456,7 @@ test("action verification: code to the person's own phone, checked, consumed onc
   assert.equal(v.channel, "sms");
   assert.notEqual(v.sentTo, "+966512345678");
   assert.deepEqual(v.channels, ["sms", "voice"]);
-  assert.deepEqual(await me.verifications.check(v.requestId, "0000"), { status: "invalid", triesLeft: 2 });
+  assert.deepEqual(await me.verifications.check(v.requestId, "0000"), { status: "invalid", verdict: "wrong_code", triesLeft: 2 });
   assert.equal((await me.verifications.check(v.requestId, "1234")).status, "verified");
   await assert.rejects(me.verifications.consume(v.requestId, { template: "Money transfer", variables: { amount: "5000" } }), (e) => e.status === 409);
   await assert.rejects(qauth().as("shop-admin-token").verifications.consume(v.requestId, { template: "Money transfer", variables: { amount: "500" } }), (e) => e.status === 404);

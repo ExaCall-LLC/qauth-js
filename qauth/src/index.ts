@@ -1918,8 +1918,12 @@ export type VerifyChannel = "sms" | "voice" | "email" | "authenticator";
 
 /** Where the code went (masked), and the other channels the person can switch to. */
 export interface StartedVerification {
+  /** The verification's id (the same as `requestId`): send it with the code to check. */
+  id: string;
   requestId: string;
-  channel: VerifyChannel;
+  /** The way it went: sms, whatsapp, call or email. */
+  via?: VerificationVia;
+  channel: VerifyChannel | "whatsapp";
   sentTo: string;
   expiresAt: string;
   channels: VerifyChannel[];
@@ -1928,7 +1932,58 @@ export interface StartedVerification {
 /** verified, invalid (try again: triesLeft), or spent (start a new one). */
 export interface VerificationCheck {
   status: "verified" | "invalid" | "spent";
+  /** The answer: approved, wrong_code (see triesLeft), expired or too_many_tries. */
+  verdict: VerificationVerdict;
   triesLeft: number;
+}
+
+/** How a code is sent. */
+export type VerificationVia = "sms" | "whatsapp" | "call" | "email";
+
+/** The answer to a code. */
+export type VerificationVerdict = "approved" | "wrong_code" | "expired" | "too_many_tries";
+
+/** Asks for a code to a phone or an email. */
+export interface StartVerificationOptions {
+  /** A phone number in international format (+966512345678) or an email address. */
+  to: string;
+  via: VerificationVia;
+  /** Optional: a template's id or name from the Console (else the built-in message). */
+  template?: string;
+  variables?: Record<string, string>;
+  /** A name shown in the message and in the Console's log. */
+  app?: string;
+  /** en (default) or ar. */
+  locale?: "en" | "ar";
+}
+
+/**
+ * Your app's backend acting with a management token (qak_...) that carries
+ * "tenant.verifications": it sends one-time codes and checks them. The token
+ * opens nothing else. What a code protects, and how often you ask, is up to
+ * your app.
+ */
+export class BackendClient {
+  constructor(private readonly t: Transport) {}
+
+  /**
+   * Sends a code to a phone or an email by a way, with qAuth's built-in
+   * message (or the `template` you name). A tenant with no sender for the way
+   * gets a 422 with code `via_unavailable`.
+   */
+  startVerification(o: StartVerificationOptions): Promise<StartedVerification> {
+    return this.t.call("POST", "/v1/verifications", o);
+  }
+
+  /** Sends a new code on the same verification, by the same way or another. The old code stops working. */
+  resendVerification(id: string, via?: VerificationVia): Promise<StartedVerification> {
+    return this.t.call("POST", `/v1/verifications/${seg(id)}/resend`, via ? { via } : {});
+  }
+
+  /** Sends the id and the code the person typed; the answer is the verdict. An approved code is spent. */
+  checkVerification(id: string, code: string): Promise<VerificationCheck> {
+    return this.t.call("POST", `/v1/verifications/${seg(id)}/check`, { code });
+  }
 }
 
 /** What the backend learns, once. */
@@ -2056,6 +2111,15 @@ export class QAuth {
     if (!apiKey) throw new Error("QAuth.withKey: the API key is required (pass it, or set apiKey)");
     const t = new Transport(this.base, this.f, this.timeoutMs, { "x-api-key": apiKey });
     return { org: (orgId: string) => new OrgClient(t, orgId) };
+  }
+
+  /**
+   * Your app's backend with a management token (qak_...) that carries
+   * "tenant.verifications": send one-time codes and check them.
+   */
+  withToken(managementToken: string): BackendClient {
+    if (!managementToken) throw new Error("QAuth.withToken: the management token is required");
+    return new BackendClient(new Transport(this.base, this.f, this.timeoutMs, { authorization: `Bearer ${managementToken}` }));
   }
 
   /** One organization with the `apiKey` you set (machine calls; see `withKey`). */
