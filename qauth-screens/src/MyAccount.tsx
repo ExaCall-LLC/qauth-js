@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { Alert, Badge, Button, Dialog, FormField, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import type { MessageKey } from "./i18n.js";
 import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
 import { createPasskey, passkeysAvailable } from "./webauthn.js";
 import { MyTokens } from "./Tokens.js";
@@ -17,7 +18,11 @@ interface Security {
   recoveryCodes: number;
   passkeys?: { id: string; name: string }[];
   passkeysHere?: boolean;
-  offered: { authenticator: boolean; phone: boolean };
+  /** A number an admin or an app set that is not confirmed yet (masked). */
+  phonePending?: string;
+  preferred?: string;
+  ways?: { method: string; status: "ready" | "not_set_up" | "unconfirmed" | "backup"; preferred: boolean }[];
+  offered: { authenticator: boolean; phone: boolean; phoneEdit?: boolean };
 }
 interface Session {
   id: string;
@@ -69,7 +74,8 @@ export function MyAccount({ title, sessions = true, activity = true, tokens = tr
       <MyHandovers />
       {s.companyManaged ? <Alert tone="info">{t("account.company")}</Alert> : <PasswordSection />}
       {s.offered.authenticator || s.authenticator ? <AuthenticatorSection on={s.authenticator} reload={sec.reload} /> : null}
-      {s.offered.phone || s.phone ? <PhoneSection phone={s.phone} reload={sec.reload} /> : null}
+      {s.offered.phone || s.phone || s.phonePending ? <PhoneSection phone={s.phone} pending={s.phonePending} canEdit={s.offered.phoneEdit !== false} reload={sec.reload} /> : null}
+      {s.ways && s.ways.some((w) => w.status === "ready") ? <WaysSection ways={s.ways} reload={sec.reload} /> : null}
       {(s.passkeys && s.passkeys.length) || s.passkeysHere || (onAddPasskey && !s.companyManaged) ? (
         <PasskeysSection keys={s.passkeys ?? []} reload={sec.reload} here={!!s.passkeysHere} hasSecond={s.authenticator || (s.passkeys?.length ?? 0) > 0}
           onAdd={s.companyManaged ? undefined : onAddPasskey} />
@@ -162,7 +168,40 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
   );
 }
 
-function PhoneSection({ phone, reload }: { phone?: string; reload: () => void }) {
+/** Every second-step way with the person's state; one of the ready ones is the preferred way sign-in opens on. */
+function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; reload: () => void }) {
+  const { t, api } = useScreens();
+  const { confirm, dialog } = useConfirm();
+  const [msg, setMsg] = useState<Msg>(null);
+  const prefer = async (method: string) => {
+    try {
+      await confirm((p) => api.send("PUT", "/v1/me/second-step/preferred", { method, ...(p ?? {}) }));
+      setMsg({ tone: "success", text: t("account.wayPreferredSet", { way: t(`account.way.${method}` as MessageKey) }) });
+      reload();
+    } catch (e) {
+      setMsg({ tone: "danger", text: (e as Error).message });
+    }
+  };
+  return (
+    <Section title={t("account.ways")} hint={t("account.waysHint")}>
+      <Note msg={msg} />
+      {dialog}
+      <div style={{ display: "grid", gap: 8 }}>
+        {ways.map((w) => (
+          <div key={w.method} style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 500 }}>{t(`account.way.${w.method}` as MessageKey)}</span>
+            <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+              <Badge tone={w.status === "ready" ? "success" : "neutral"}>{t(`account.wayState.${w.status}` as MessageKey)}</Badge>
+              {w.preferred ? <Badge tone="info">{t("account.wayPreferred")}</Badge> : w.status === "ready" && w.method !== "recovery" ? <Button size="sm" variant="ghost" onClick={() => void prefer(w.method)}>{t("account.wayMake")}</Button> : null}
+            </span>
+          </div>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pending?: string; canEdit: boolean; reload: () => void }) {
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [number, setNumber] = useState("");
@@ -196,6 +235,13 @@ function PhoneSection({ phone, reload }: { phone?: string; reload: () => void })
           <span dir="ltr">{phone}</span>
           <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", "/v1/me/phone", p ?? {})), reload)}>{t("common.remove")}</Button>
         </div>
+      ) : pending && !sentTo ? (
+        <>
+          <Alert tone="info">{t("account.phonePending", { phone: pending })}</Alert>
+          <span style={{ fontSize: 13, opacity: 0.75 }}>{t("account.phoneSetBy")}</span>
+        </>
+      ) : !canEdit ? (
+        <span style={{ fontSize: 13, opacity: 0.75 }}>{t("account.phoneLocked")}</span>
       ) : !sentTo ? (
         <>
           <FormField label={t("account.phoneNumber")}><TextInput type="tel" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="+966 5x xxx xxxx" dir="ltr" /></FormField>

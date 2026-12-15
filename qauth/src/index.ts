@@ -176,6 +176,8 @@ export interface Org {
   name: string;
   /** A second sign-in step for this org's people in every app (stricter only). */
   mfaRequired: boolean;
+  /** The ways this org's people may use for the second step; absent = whatever each app accepts. It only narrows. */
+  secondStepMethods?: SecondStepMethod[];
   /** Its managed people may also join other organizations. */
   membersMayJoinOthers: boolean;
   /** Your own id for it, if set. */
@@ -335,6 +337,35 @@ export interface NewMember {
    * an existing account a note that it joined.
    */
   invite?: boolean;
+  /**
+   * The person's number, when your app knows it (with the country code). It is
+   * saved as not confirmed: the first correct code the person types at sign-in
+   * confirms it, and until then it is never a second step. 403 when the app
+   * setting "Who can set a person's phone number" does not let apps.
+   */
+  phone?: string;
+}
+
+/** A member's phone as your app set it (`org.members.setPhone`). */
+export interface MemberPhone {
+  /** The confirmed number, else the one waiting to be confirmed. */
+  number?: string;
+  /** The person typed the first correct code. An unconfirmed number never counts as a second step. */
+  confirmed: boolean;
+  /** `app`, `admin` or absent (the person set it). */
+  setBy?: string;
+  /** The way the person's sign-in opens on. */
+  preferred?: string;
+}
+
+/** The second-step ways: text message, WhatsApp, phone call, email code, authenticator app. */
+export type SecondStepMethod = "sms" | "whatsapp" | "call" | "email" | "authenticator";
+
+/** One second-step way with the person's state, in My account. */
+export interface SecondStepWay {
+  method: SecondStepMethod | "recovery";
+  status: "ready" | "not_set_up" | "unconfirmed" | "backup";
+  preferred: boolean;
 }
 
 export interface AddedMember {
@@ -910,8 +941,14 @@ export interface MySecurity {
   recoveryCodes: number;
   /** Passkeys (created on the sign-in page after a second step). */
   passkeys: { id: string; name: string }[];
-  /** What the person's organization offers. */
-  offered: { authenticator: boolean; phone: boolean };
+  /** A number an admin or an app set that the person has not confirmed yet (masked); it is not a second step until they do. */
+  phonePending?: string;
+  /** The way sign-in opens on (absent = none chosen). */
+  preferred?: string;
+  /** Every second-step way with the person's state. */
+  ways: SecondStepWay[];
+  /** What the person's organization offers; `phoneEdit`: they may set or change their own phone. */
+  offered: { authenticator: boolean; phone: boolean; phoneEdit: boolean };
 }
 
 /**
@@ -1147,6 +1184,10 @@ export class OrgClient {
   setSecurity(s: { mfaRequired: boolean }): Promise<Org> {
     return this.t.call("PUT", this.p("/security"), s);
   }
+  /** Admins: narrow the second-step ways this org's people may use (it only tightens what each app accepts); `null` goes back to whatever each app accepts. */
+  setSecondStepMethods(methods: SecondStepMethod[] | null): Promise<Org> {
+    return this.t.call("PUT", this.p("/security"), { secondStepMethods: methods });
+  }
   /** Every role of this organization, with whether you may give it and why not. */
   async givableRoles(): Promise<GivableRole[]> {
     return (await this.t.call<{ roles: GivableRole[] }>("GET", this.p("/givable-roles"))).roles;
@@ -1192,6 +1233,16 @@ export class OrgClient {
     setRoles: (userId: string, roleIds: string[]): Promise<{ updated: boolean }> =>
       this.t.call("PUT", this.p(`/members/${seg(userId)}/roles`), { roleIds }),
     remove: (userId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/members/${seg(userId)}`)),
+    /**
+     * Set a member's phone number from your app. Saved as not confirmed: the
+     * person confirms it with the first correct code at sign-in; until then it
+     * never counts as a second step. Changing a confirmed number makes the new
+     * one unconfirmed and emails the person. 403 when the app setting "Who can
+     * set a person's phone number" does not let apps.
+     */
+    setPhone: (userId: string, phone: string): Promise<MemberPhone> => this.t.call("PUT", this.p(`/members/${seg(userId)}/phone`), { phone }),
+    /** Remove a member's phone number, confirmed or not. */
+    removePhone: (userId: string): Promise<MemberPhone> => this.t.call("DELETE", this.p(`/members/${seg(userId)}/phone`)),
     /**
      * Set a member's new password (directory rules apply; needs
      * org.people.reset_password in this organization). Only the
@@ -1537,6 +1588,9 @@ export class PersonClient {
    */
   readonly account = {
     security: (): Promise<MySecurity> => this.t.call("GET", "/v1/me/security"),
+    /** Choose the way sign-in opens on: one of the ways the person has set up and confirmed; `""` clears it. Recovery codes can't be preferred. */
+    setPreferredSecondStep: (method: SecondStepMethod | ""): Promise<{ preferred: string }> =>
+      this.t.call("PUT", "/v1/me/second-step/preferred", { method }),
     /**
      * The person's recent activity, newest first: their sign-ins and
      * sign-outs (device, address), refused sign-ins, password, second-step,

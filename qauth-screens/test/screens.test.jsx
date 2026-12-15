@@ -45,6 +45,35 @@ describe("screens render", () => {
       "Recent activity", "Wrong password", "Refused", "203.0.113.9", "Signed in", "Omni"]) expect(text).toContain(s);
   });
 
+  it("My account lists the ways, marks the preferred one, picks another, and says a number set for you is not confirmed (EXA-1160)", async () => {
+    const tr = fakeTransport({
+      "/v1/me/security": { email: "s@acme.test", hasPassword: true, companyManaged: false, authenticator: false, phone: "+966•••••4821", recoveryCodes: 8, preferred: "sms",
+        ways: [{ method: "sms", status: "ready", preferred: true }, { method: "whatsapp", status: "ready", preferred: false }, { method: "email", status: "ready", preferred: false }, { method: "authenticator", status: "not_set_up", preferred: false }, { method: "recovery", status: "backup", preferred: false }],
+        offered: { authenticator: true, phone: true, phoneEdit: true } },
+    });
+    const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
+    for (const x of ["Ways to confirm it's you", "Text message (SMS)", "Preferred", "Make preferred", "Not set up", "Backup only"]) expect(el.textContent).toContain(x);
+    const make = [...el.querySelectorAll("button")].filter((b) => b.textContent === "Make preferred");
+    expect(make.length).toBe(2); // whatsapp and email; the recovery codes can't be preferred
+    await act(async () => { make[0].click(); });
+    expect(tr.calls.some((c) => c[0] === "PUT" && c[1] === "/v1/me/second-step/preferred" && c[2].method === "whatsapp")).toBe(true);
+    // a number an admin set: shown as not confirmed, no add form
+    const tr2 = fakeTransport({
+      "/v1/me/security": { email: "s@acme.test", hasPassword: true, companyManaged: false, authenticator: false, phonePending: "+966•••••4821", recoveryCodes: 0,
+        ways: [{ method: "sms", status: "unconfirmed", preferred: false }], offered: { authenticator: true, phone: true, phoneEdit: true } },
+    });
+    const el2 = await render(<QAuthScreens transport={tr2}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
+    expect(el2.textContent).toContain("is not confirmed yet");
+    expect(el2.textContent).not.toContain("Ways to confirm it's you"); // nothing is ready yet
+    // a person the app doesn't let set a phone sees why
+    const tr3 = fakeTransport({
+      "/v1/me/security": { email: "s@acme.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, ways: [], offered: { authenticator: true, phone: true, phoneEdit: false } },
+    });
+    const el3 = await render(<QAuthScreens transport={tr3}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
+    expect(el3.textContent).toContain("Ask your administrator");
+    expect(el3.querySelector('input[type="tel"]')).toBeNull();
+  });
+
   it("company-managed accounts get no password section; Arabic is right-to-left", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "e@corp.test", hasPassword: false, companyManaged: true, authenticator: false, recoveryCodes: 0, offered: { authenticator: false, phone: false } },
