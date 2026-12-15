@@ -192,7 +192,7 @@ interface MintedKey {
  * The organization's API keys for the Owners and Admins of the organization:
  * the keys it has (each as what it allows), a new key from this app's API
  * permissions, and revoke. A key made here is limited like every key made
- * from an app (its own API only, a fresh sign-in, "confirm it's you", an
+ * from an app (its own API only, one proof: a recent sign-in or "confirm it's you", an
  * end date): keys with qAuth powers (people, roles, activity) and keys copied
  * from a role are made in the Console. appId: this app's API.
  */
@@ -280,7 +280,7 @@ export function OrgApiKeys({ orgId, appId }: { orgId: string; appId: string }) {
         <SwitchKeyDialog
           k={switching}
           disable={switchAction(switching) === "disable"}
-          act={() => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
+          act={() => confirm((p) => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, p ?? {}))}
           onClose={() => setSwitching(null)}
           onDone={() => keys.reload()}
         />

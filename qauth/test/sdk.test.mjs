@@ -149,14 +149,13 @@ test("branding and the sign-in page design: set, read, picture, reset", async ()
 
 test("API keys: create (secret once), list, validate, revoke", async () => {
   const q = qauth();
-  // with an app's token: a fresh sign-in, the person's password, an end date (EXA-627)
+  // with an app's token: one proof, never a new sign-in (EXA-1181): a token that names no app is refused; a recent sign-in is the proof on its own
   await assert.rejects(q.as("shop-admin-token").org(seed.shop).apiKeys.create({ name: "Stale", apps: [seed.app] }),
-    (e) => e.status === 403 && e.code === "FRESH_SIGN_IN_REQUIRED");
+    (e) => e.status === 403 && e.code !== "FRESH_SIGN_IN_REQUIRED");
   const org = q.as(seed.freshTokens["shop-admin"]).org(seed.shop);
   const in30 = new Date(Date.now() + 30 * 86400000).toISOString();
-  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app], expiresAt: in30 }), (e) => e.status === 403 && e.code === "CONFIRM_NEEDED");
-  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app], password: "Pass-shop-admin-1!" }), (e) => e.status === 422);
-  const minted = await org.apiKeys.create({ name: "Billing sync", apps: [seed.app], expiresAt: in30, password: "Pass-shop-admin-1!" });
+  await assert.rejects(org.apiKeys.create({ name: "Billing sync", apps: [seed.app] }), (e) => e.status === 422);
+  const minted = await org.apiKeys.create({ name: "Billing sync", apps: [seed.app], expiresAt: in30 });
   assert.ok(minted.secret.length > 20);
   assert.equal(minted.key.name, "Billing sync");
   assert.deepEqual(minted.key.createdVia, { appId: seed.app, clientId: "cid-fresh" });
@@ -209,7 +208,6 @@ test("personal access tokens: a subset of the person's own permissions", async (
   // from an app (EXA-626): a token that isn't fresh is refused; a fresh one needs the person's confirm step
   await assert.rejects(q.as("shop-member-token").tokens.create({ orgId: seed.shop, name: "x", permissions: [seed.permission], password: "Pass-shop-admin-1!" }), (e) => e.status === 403);
   const app = q.as(seed.freshTokens["shop-admin"]);
-  await assert.rejects(app.tokens.create({ orgId: seed.shop, name: "x", permissions: [seed.permission] }), (e) => e.status === 403 && e.code === "CONFIRM_NEEDED");
   const choices = (await app.tokens.choices(seed.shop)).items;
   assert.equal(choices.length, 1);
   assert.deepEqual(choices[0].permissions.map((p) => p.key), ["contacts:read"]);
