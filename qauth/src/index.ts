@@ -56,6 +56,8 @@ export interface MyOrgRole {
   /** The API's id (absent: an organization role). */
   app?: string;
   levelId?: string;
+  /** A level's built-in admin is named just "Admin": group by level when an app has more than one. */
+  levelName?: string;
   viaOwner?: boolean;
 }
 
@@ -277,6 +279,9 @@ export interface MemberRole {
   /** "organization" (running the organization) or an API app's id. */
   space: string;
   spaceName: string;
+  /** The level of an app role. A level's built-in admin is named just "Admin": group by level when an app has more than one. */
+  levelId?: string;
+  levelName?: string;
 }
 
 /** A role of the organization and whether the caller may give it (decided by qAuth). */
@@ -320,6 +325,8 @@ export interface Member {
   /** A managed account (its email is at a domain the org verified). */
   managed: boolean;
   managedBy?: string;
+  /** The id of the organization that owns the account (`managedBy` is its name): show "Managed by X" only in other organizations. */
+  managedByOrgId?: string;
   [k: string]: unknown;
 }
 
