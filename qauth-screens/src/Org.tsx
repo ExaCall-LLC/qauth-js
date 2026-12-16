@@ -1,3 +1,4 @@
+import { Copyable } from "./Copy.js";
 import { useRef, useState } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
@@ -894,12 +895,12 @@ function OrgDomainSection({ base }: { base: string }) {
   };
 
   return (
-    <Section title={t("branding.domainTitle")} hint={target ? t("branding.domainTarget", { target }) : undefined}>
+    <Section title={t("branding.domainTitle")} hint={target ? <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>{t("branding.domainTarget", { target: "" })}<Copyable value={target} /></span> : undefined}>
       <Note msg={msg} />
       {addr.error ? <Alert tone="danger">{addr.error}</Alert> : null}
       {addr.data?.custom ? (
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <code dir="ltr">{addr.data.custom.host}</code>
+          <Copyable value={addr.data.custom.host} />
           <Badge tone={addr.data.custom.status === "ready" ? "success" : addr.data.custom.status === "failed" ? "danger" : "info"}>
             {t("branding.domainStatus", { status: addr.data.custom.status })}
           </Badge>

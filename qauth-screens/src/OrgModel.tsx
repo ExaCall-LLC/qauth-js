@@ -8,6 +8,7 @@
  * only say why a control is off; they never allow more than the API does.
  * Every screen is hidden while the tenant's model is off.
  */
+import { Copyable } from "./Copy.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, Select, Switch, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
@@ -197,21 +198,10 @@ function useNames(orgId: string, enabled: boolean) {
  */
 export function OrgIdLine({ orgId }: { orgId: string }) {
   const { tt } = useSay();
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(orgId);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* the id stays visible to copy by hand */
-    }
-  };
   return (
     <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
       <span style={{ opacity: 0.8 }}>{tt("om.id.label")}</span>
-      <code dir="ltr" style={{ overflowWrap: "anywhere" }}>{orgId}</code>
-      <Button onClick={() => void copy()} style={{ whiteSpace: "nowrap" }}>{copied ? tt("om.id.copied") : tt("om.id.copy")}</Button>
+      <Copyable value={orgId} />
     </span>
   );
 }
