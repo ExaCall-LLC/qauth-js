@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
-import { useConfirm } from "./shared.js";
 import { ScreenError } from "./transport.js";
 import { errorWordsKey } from "./orgKeysRules.js";
 import { addsAccess, canEditEnd, canSaveEdit, dayOf, editBody, endChange, listDiff, removesAccess, type EditDraft, type EditableKeyLike, type EndChoice } from "./keyEditRules.js";
@@ -21,7 +20,7 @@ export function useWords(): (e: unknown) => string {
   return (e) => {
     const err = e instanceof ScreenError ? e : null;
     const key = errorWordsKey(err?.status, err?.code);
-    if (key && (locale === "ar" || key === "fresh.body" || key === "okeys.err.signedOut" || key === "kedit.err.expired" || !err?.message)) return t(key);
+    if (key && (locale === "ar" || key === "ended.body" || key === "needsClient.body" || key === "okeys.err.signedOut" || key === "kedit.err.expired" || !err?.message)) return t(key);
     return err ? err.message : t("okeys.err.other");
   };
 }
@@ -57,7 +56,6 @@ export function EditKeyDialog({
 }) {
   const { t, api, locale } = useScreens();
   const words = useWords();
-  const { confirm, dialog } = useConfirm();
   const was = k.permissions ?? [];
   const [name, setName] = useState(k.name);
   const [perms, setPerms] = useState<string[]>(was);
@@ -82,7 +80,7 @@ export function EditKeyDialog({
     setBusy(true);
     setErr(null);
     try {
-      const out = await confirm((p) => api.send("PATCH", url, { ...body, ...(p ?? {}) }), t("kedit.title", { name: k.name }));
+      const out = await api.send("PATCH", url, body);
       if (out !== undefined) {
         onClose();
         onDone();
@@ -140,7 +138,6 @@ export function EditKeyDialog({
               {addedNames ? <div>{t("kedit.adds", { items: addedNames })}</div> : null}
               {change === "later" ? <div>{t("kedit.addsLater")}</div> : null}
               {change === "never" ? <div>{t("kedit.addsNever")}</div> : null}
-              <div style={{ marginTop: 4 }}>{t("kedit.addsTail")}</div>
             </div>
           ) : null}
           {removes ? (
@@ -154,7 +151,6 @@ export function EditKeyDialog({
           {emptied ? <Alert tone="info">{t("kedit.keepOne")}</Alert> : null}
         </div>
       </Dialog>
-      {dialog}
     </>
   );
 }

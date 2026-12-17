@@ -185,7 +185,9 @@ describe("the rules", () => {
     expect(recErrorKey(403, "FORBIDDEN")).toBe("rec.err.forbidden");
     expect(recErrorKey(401, "X")).toBe("rec.err.signedOut");
     expect(recErrorKey(500, "X")).toBe("rec.err.other");
-    expect(recErrorKey(403, "FRESH_SIGN_IN_REQUIRED")).toBe("fresh.body");
+    expect(recErrorKey(401, "SESSION_ENDED")).toBe("ended.body");
+    expect(recErrorKey(403, "TOKEN_NEEDS_CLIENT")).toBe("needsClient.body");
+    expect(isForbidden(403, "TOKEN_NEEDS_CLIENT")).toBe(false);
     expect(recErrorKey(undefined, undefined)).toBe("");
     expect(isForbidden(403, "FORBIDDEN")).toBe(true);
     expect(isForbidden(403, "ESCALATION")).toBe(false);

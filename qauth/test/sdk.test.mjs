@@ -368,32 +368,24 @@ test("company sign-in: not connected, needs a verified domain, admins only", asy
   await assert.rejects(qauth().as("shop-member-token").org(seed.shop).sso.get(), (e) => e.status === 403);
 });
 
-test("my account: security, password, authenticator with proof, recovery codes, sessions", async () => {
-  // changes to how they sign in need a recent sign-in to the product (EXA-489)
-  await assert.rejects(qauth().as("shop-admin-token").account.changePassword("Pass-shop-admin-1!", "Brand-new-pass-1!"), (e) => e.status === 403 && e.code === "FRESH_SIGN_IN_REQUIRED");
+test("my account: security, password, authenticator, recovery codes, sessions: no proof asked", async () => {
+  // changes to how they sign in need a token that names a client (an opaque token is refused, never sent to sign in again)
+  await assert.rejects(qauth().as("shop-admin-token").account.changePassword("", "Brand-new-pass-1!"), (e) => e.status === 403 && e.code !== "FRESH_SIGN_IN_REQUIRED" && e.code !== "CONFIRM_NEEDED");
   const me = qauth().as(seed.freshTokens["shop-admin"]);
   const sec = await me.account.security();
   assert.equal(sec.hasPassword, true);
   assert.equal(sec.authenticator, false);
-  await assert.rejects(me.account.changePassword("wrong", "Brand-new-pass-1!"), (e) => e.status === 422);
-  assert.deepEqual(await me.account.changePassword("Pass-shop-admin-1!", "Brand-new-pass-1!"), { updated: true });
-  await assert.rejects(me.account.authenticator.start(), (e) => e.status === 403); // confirm it's you first
-  const start = await me.account.authenticator.start({ password: "Brand-new-pass-1!" });
+  // qAuth asks for no proof (EXA-1384): the new password is enough, `current` is ignored
+  assert.deepEqual(await me.account.changePassword("not the current one", "Brand-new-pass-1!"), { updated: true });
+  const start = await me.account.authenticator.start(); // no password, no code
   assert.match(start.uri, /^otpauth:/);
   await me.account.authenticator.verify("123456");
-  // the second step is the one proof (EXA-1179): no second password, and the password never stands in for it
-  await assert.rejects(me.account.authenticator.remove({}), (e) => e.status === 403);
-  await assert.rejects(me.account.authenticator.remove({ password: "Brand-new-pass-1!" }), (e) => e.status === 403);
-  await assert.rejects(me.account.authenticator.remove({ code: "000000" }), (e) => e.status === 422);
-  // a code alone removes it; a password sent along is not asked for, so a wrong one changes nothing
-  assert.deepEqual(await me.account.authenticator.remove({ password: "nope", code: "123456" }), { removed: true });
-  await me.account.authenticator.start({ password: "Brand-new-pass-1!" });
+  assert.deepEqual(await me.account.authenticator.remove(), { removed: true });
+  await me.account.authenticator.start();
   await me.account.authenticator.verify("123456");
-  await assert.rejects(me.account.recoveryCodes(), (e) => e.status === 403); // always confirmed, the first codes too
-  const codes = await me.account.recoveryCodes({ password: "Brand-new-pass-1!", code: "123456" });
-  assert.equal(codes.codes.length, 10);
-  assert.equal((await me.account.recoveryCodes({ password: "Brand-new-pass-1!", code: "123456" })).codes.length, 10);
-  assert.deepEqual(await me.account.authenticator.remove({ password: "Brand-new-pass-1!", code: "123456" }), { removed: true });
+  assert.equal((await me.account.recoveryCodes()).codes.length, 10); // the first codes, too
+  assert.equal((await me.account.recoveryCodes({ password: "ignored", code: "000000" })).codes.length, 10); // legacy fields change nothing
+  assert.deepEqual(await me.account.authenticator.remove(), { removed: true });
   // a product's token lists and ends only its own client's sessions (EXA-1095): shop-admin's two browser
   // sessions were signed in by no app here
   assert.equal((await me.account.sessions.list()).items.length, 0);
@@ -405,10 +397,9 @@ test("my account: security, password, authenticator with proof, recovery codes, 
   assert.deepEqual(own.items.map((x) => x.id), ["sess-cafe-admin-1"]);
   await assert.rejects(app.sessions.end("sess-cafe-admin-2"), (e) => e.status === 403 && e.code === "NOT_YOUR_SESSION");
   await assert.rejects(app.sessions.end("sess-shop-admin-1"), (e) => e.status === 404); // another person's
-  // signing out everywhere asks the person to confirm it's them
   // signing out everywhere from a product asks no proof (the app decides when an action needs a code), so it is
   // not run here with the app's token: it would really end the sessions the other tests of this server read
-  assert.deepEqual(await me.account.sessions.endAll({ password: "Brand-new-pass-1!" }), { removed: true, count: 2 });
+  assert.deepEqual(await me.account.sessions.endAll(), { removed: true, count: 2 });
 });
 
 test("single sign-on: each app reads its own rules on a shared session", async () => {
@@ -450,18 +441,12 @@ test("the screens' proxy: allowed paths only, CSRF header on writes, the session
   assert.equal(r.status, 404, "consume is the backend's own call");
   r = await at("/qauth/v1/me/sessions", { method: "DELETE" });
   assert.equal(r.status, 403, "a write without the CSRF header");
-  // signing out everywhere from the product's page needs the person to confirm it's them (EXA-1095): this
-  // person's second step is a phone and the test server can't send codes by SMS, so there is no way to
-  // confirm: a plain reason, never a confirm screen that can't succeed. This token names no client, so
-  // there is no sign-in a recent one could be read from and signing in again would not help: 422 with the
-  // reason (it is 403 FRESH_SIGN_IN_REQUIRED only where signing in again makes the same call work)
+  // signing out everywhere from the product's page asks no proof and no second step (EXA-1384): the app decides
+  // when an action needs a code (codes.send / codes.check). This test server's token is opaque (it names no
+  // client), which qAuth refuses for this call; a JWT access token naming its client is let through.
   r = await at("/qauth/v1/me/sessions", { method: "DELETE", headers: { "x-qauth-request": "1" } });
-  assert.equal(r.status, 422);
-  const refused = await r.json();
-  assert.equal(refused.error.code, "VALIDATION_ERROR");
-  assert.equal(refused.data.reason, "no_way");
-  assert.match(refused.error.message, /codes by SMS can't be sent/);
-  // /ui/signout is the way out then; and the confirm step through the proxy is covered by the screens' tests
+  assert.equal(r.status, 403);
+  assert.equal((await r.json()).error.code, "TOKEN_NEEDS_CLIENT");
   r = await at("/qauth/v1/me/sessions", { method: "GET" });
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("set-cookie"), null);
@@ -536,7 +521,9 @@ test("my devices: list with counts, approve a TV code, rename, pairing code, sig
   const renamed = await me.account.devices.update(tv.id, { name: "Bedroom TV", shared: true });
   assert.equal(renamed.name, "Bedroom TV");
   assert.equal(renamed.shared, true);
-  await assert.rejects(qauth().as("cafe-admin-token").account.devices.pairingCode(seed.app), (e) => e.status === 403 && e.code === "FRESH_SIGN_IN_REQUIRED"); // no client named
+  // a token that names no client is not sent to sign in again any more (EXA-1384): a plain answer, never FRESH_SIGN_IN_REQUIRED or CONFIRM_NEEDED
+  const noClient = await qauth().as("cafe-admin-token").account.devices.pairingCode(seed.app).then(() => null, (e) => e);
+  assert.ok(noClient === null || (noClient.code !== "FRESH_SIGN_IN_REQUIRED" && noClient.code !== "CONFIRM_NEEDED"), String(noClient));
   const pc = await me.account.devices.pairingCode(seed.app, { clientId: "omni-web" });
   assert.match(pc.code, /^[A-HJ-NP-Z2-9]{8}$/);
   assert.ok(!pc.url.includes(pc.code), "a pairing code never sits in a link");
@@ -613,17 +600,14 @@ test("app-page passkeys: the server helpers reach qAuth and keep its codes", asy
     (e) => e instanceof QAuthError && e.status === 403 && e.code === "PASSKEYS_OFF");
 });
 
-test("app-page passkeys: STEP_NEEDED keeps the server's ways; the code step then passes (EXA-639)", async () => {
+test("app-page passkeys: begin asks no inline step any more (EXA-1384); the step calls still reach qAuth", async () => {
   const pk = qauth().as(seed.stepToken).account.passkeys;
   const origin = seed.stepOrigin;
-  const err = await pk.begin({ origin }).then(() => null, (e) => e);
-  assert.ok(err instanceof QAuthError && err.status === 403 && err.code === "STEP_NEEDED", String(err));
-  assert.deepEqual(err.data, { ways: ["code"], passkeyAddFreshness: "session" });
+  // a sign-in from the password alone no longer gets 403 STEP_NEEDED: begin goes on (the test server has no passkey engine: 503)
+  await assert.rejects(pk.begin({ origin }), (e) => e instanceof QAuthError && e.status === 503 && e.code !== "STEP_NEEDED");
   assert.equal((await pk.step({ origin, way: "code" })).way, "code");
   await assert.rejects(pk.verifyStep({ origin, way: "code", code: "000000" }), QAuthError);
   assert.equal((await pk.verifyStep({ origin, way: "code", code: "123456" })).confirmed, true);
-  // fresh now (the test server has no passkey engine: 503)
-  await assert.rejects(pk.begin({ origin }), (e) => e instanceof QAuthError && e.status === 503);
 });
 
 test("deleteFromApp reaches the route (a person who is not the tenant: not found)", async () => {

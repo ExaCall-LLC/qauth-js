@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Badge, Button, Checkbox, Dialog } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
-import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
+import { Note, Section, useLoad, type Msg } from "./shared.js";
 
 /** A person's second steps, as an admin sees them (never the secrets). */
 export interface SecondStepsStatus {
@@ -45,7 +45,6 @@ export interface ResetSecondStepsProps {
  */
 export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSecondStepsProps) {
   const { t, api } = useScreens();
-  const { confirm, dialog } = useConfirm();
   const [open, setOpen] = useState(false);
   const [passkeys, setPasskeys] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,10 +54,7 @@ export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSec
   const reset = async () => {
     setOpen(false), setMsg(null), setBusy(true);
     try {
-      const out = await confirm(
-        (p) => api.send<SecondStepsResetResult>("POST", `${path}/reset`, { passkeys, ...(p ?? {}) }),
-        t("steps.confirmTitle"),
-      );
+      const out = await api.send<SecondStepsResetResult>("POST", `${path}/reset`, { passkeys });
       if (out) {
         const text = t(out.notified ? "steps.done" : "steps.doneNoEmail", { name });
         if (onDone) onDone(text);
@@ -121,7 +117,6 @@ export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSec
     return (
       <>
         {resetDialog}
-        {dialog}
       </>
     );
   }
@@ -146,7 +141,6 @@ export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSec
           <div>{resetDialog}</div>
         </>
       )}
-      {dialog}
     </Section>
   );
 }

@@ -226,16 +226,19 @@ await org.setSecurity({ mfaRequired: true });
 await org.audit({ limit: 50 });
 
 // My account (the person's own): password, authenticator, phone, recovery codes, sessions.
-// Every change to second steps needs a proof: { password }, plus { code } when they have an authenticator app.
+// qAuth asks for no proof (password, code, passkey) before a change: your app decides when an action needs a code (codes.send / codes.check).
 await me.account.security();
-await me.account.changePassword(current, next);
-const { uri } = await me.account.authenticator.start({ password });   // show as a QR code
+await me.account.changePassword("", next); // the first argument is ignored
+const { uri } = await me.account.authenticator.start();   // show as a QR code
 await me.account.authenticator.verify("123456");
-await me.account.authenticator.remove({ password, code: "123456" }); // with an authenticator: both
-await me.account.phone.add("+966512345678", { password, code }); await me.account.phone.verify(code);
-const { codes } = await me.account.recoveryCodes({ password, code }); // shown once; always confirmed
+await me.account.authenticator.remove();
+await me.account.phone.add("+966512345678"); await me.account.phone.verify(code);
+const { codes } = await me.account.recoveryCodes(); // shown once
 await me.account.sessions.list(); // only your app's own sessions
-await me.account.sessions.endAll({ password }); // signs out everywhere; the person confirms it's them (403 CONFIRM_NEEDED)
+await me.account.sessions.endAll(); // signs out everywhere
+// Answers to handle: 401 SESSION_ENDED (the sign-in is over: send the person to sign in again), 403 TOKEN_NEEDS_CLIENT
+// (a security change with a token that names no client), 403 EMAIL_CHECK_NEEDED (error.data.emailCheck = the masked email;
+// after an admin reset of second steps the first new one asks the code POST /v1/me/confirm/email sent: repeat with { emailCode }).
 
 // Server to server: an organization's API key on its own org (scopes qauth:org:read,
 // qauth:org:members, qauth:org:roles, qauth:org:audit; never settings, security,
@@ -462,7 +465,7 @@ async function onAddPasskeyClick(accessToken: string) {
     if (r.result === "added") console.log(`Passkey added: ${r.name}`); // "cancelled": nothing changed
   } catch (e) {
     if (e instanceof PasskeyStepNeeded) {
-      // the sign-in isn't fresh enough for your app's passkeyAddFreshness: ask a code inline
+      // only when your server asks a check (qAuth itself asks none): ask a code inline
       const s = await startPasskeyStep(opts, "email"); // or "code" (authenticator app), "sms"
       await verifyPasskeyStep(opts, { way: "email", step: s.step, code: prompt("Code") ?? "" });
       await createPasskey(opts);
@@ -471,11 +474,9 @@ async function onAddPasskeyClick(accessToken: string) {
 }
 ```
 
-- **Freshness:** the app's `passkeyAddFreshness` (Console › the app › Sign-in, or `qauth.app.yaml`):
-  `"session"` (the default: the whole sign-in session) or a number of minutes since the sign-in's second step.
-  Fixed rule: the sign-in must have used a second factor or a passkey; a password alone gets `STEP_NEEDED`.
-  `createPasskey` then confirms with one of the person's passkeys itself (`step: "auto"`); for a code it throws
-  `PasskeyStepNeeded` with the ways. Never a full new sign-in.
+- **No fresh sign-in:** qAuth asks no proof or fresh sign-in before an app adds a passkey (the app decides when an
+  action needs a code). The app setting `passkeyAddFreshness` is retired: ignored. `PasskeyStepNeeded` and the inline
+  check helpers stay for apps that ask one.
 - **Where:** your page's origin must be one of your apps' redirect URI origins (`https`; `localhost` only with
   the app's `passkeyAddDevOrigins`). CORS answers the four routes for those origins only.
 - **One passkey for the tenant:** the passkey belongs to the tenant's passkey home (its issuer address), so it
@@ -529,6 +530,7 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.60.0** (2026-12-17): qAuth no longer asks for a proof, a code or a new sign-in before an action (EXA-1384): your app decides, with `codes.send` / `codes.check`. `Proof`'s `password`, `code` and `phoneCode` (and the same fields of `NewApiKey`, `NewPersonalToken`, `UpdateApiKey`, `UpdatePersonalToken`) are `@deprecated`, ignored and no longer sent; the proof arguments of `authenticator.remove`, `phone.remove`, `passkeys.remove`, `sessions.endAll` and `devices.signOutAll` are optional and ignored; `changePassword(current, next)` sends only the new password. `Proof.emailCode` stays (`authenticator.start`, `phone.add`, `recoveryCodes`). The answers `CONFIRM_NEEDED` and `FRESH_SIGN_IN_REQUIRED` no longer exist. New answers: 401 `SESSION_ENDED` (the token's sign-in is over), 403 `TOKEN_NEEDS_CLIENT` (a security change with a token that names no client), 403 `EMAIL_CHECK_NEEDED` with `error.data.emailCheck` (the first new second step after an admin reset). The app setting `passkeyAddFreshness` is retired (ignored). Nothing removed; upgrade notes in [Versioning](../../docs/versioning.md).
 - **0.59.0** (2026-12-17): one-time codes for the actions your app chooses to confirm (qAuth EXA-1384). `qauth.as(token).codes.send({ purpose, via?, lang? })` sends the signed-in person a code (verified email by default, `via: "phone"` for a confirmed phone) and answers `{ id, via, to, purpose, expiresAt }`; `codes.check({ id, code, purpose })` answers `{ valid: true }` (the code is spent) or `{ valid: false, reason, triesLeft? }` (`wrong`, `too_many_tries`, `expired`, `used`, `not_found`). New types `SendCodeOptions`, `SentCode`, `CheckCodeOptions`, `CodeCheck`, `CodeReason`, `CodeVia` and `isNoWayToSendCode(error)` (a 422 for a person with no way to get the code). `purpose` is required on both calls. `qauthProxy` passes `POST /v1/codes` (never the check: your backend checks) and a 429's `Retry-After`, for the screens' `<CodeStep>`. Additions only.
 - **0.58.0** (2026-12-16): who owns an account, and a level's Admin by level (qAuth EXA-1422). `Member.managedByOrgId` is the id of the organization that owns a managed account (`managedBy` is its name): show "Managed by X" only in other organizations. `MemberRole` and `MyOrgRole` gain `levelName` (and `MemberRole.levelId`): a level's built-in admin is now named just "Admin", so group by level when an app has more than one. Additions only.
 - **0.57.0** (2026-12-15): an IP allow-list for an organization's API keys (qAuth EXA-1293). `validateKey(key, { clientIp })`: the address of the caller who presented the key, as your own trusted proxy saw it (never a header the caller can set); it is sent as `X-QAuth-Client-IP` and read only for a key with an address list (`key.addressLimited` is then true). A key used from an address it does not allow, or with none, makes `validateKey` throw a `QAuthError` (status 401) with code `KeyAddressErrorCode.NotAllowed` (`IP_NOT_ALLOWED`) or `KeyAddressErrorCode.Required` (`IP_REQUIRED`: no usable address was sent, your own fault; `IP_NOT_ALLOWED` means the customer used the key from another place); never kept in the cache, not a wrong-key attempt: don't count it as one. The key cache keeps one answer per key for a key without a list, and one per key and address for one with a list. Nothing changes for code that passes no `clientIp` and for keys without a list. Needs the qAuth with address lists; against an older one the header is ignored.
@@ -570,8 +572,8 @@ A "this device" marker in the session list (tokens don't name their session).
 - **0.29.0** (2026-11-28): **breaking:** `addPasskey` (the embedded qAuth page) is removed. `createPasskey({ apiBase, accessToken })`
   (browser): add a passkey on your own page (begin/finish through qAuth's API; qAuth's pop-up on the tenant's passkey home where the
   browser has no related origins, Firefox); the inline check `confirmWithPasskey`, `startPasskeyStep`, `verifyPasskeyStep`
-  (`PasskeyStepNeeded` when the sign-in isn't fresh by the app's `passkeyAddFreshness`); server helpers
-  `account.passkeys.begin / finish / step / verifyStep`. `SessionSettings.passkeyAddFreshness`, `passkeyAddDevOrigins`;
+  (`PasskeyStepNeeded` when a check is asked); server helpers
+  `account.passkeys.begin / finish / step / verifyStep`. `SessionSettings.passkeyAddFreshness` (retired, ignored), `passkeyAddDevOrigins`;
   `embedPasskeyPage` / `embedPasskeyDevOrigins` are retired (always false) (qAuth EXA-630).
 - **0.28.0** (2026-11-28): `addPasskey({ signInHost, clientId, mode })` (browser): people add another passkey without
   leaving your page. It opens qAuth's "Add a passkey" page on your app's sign-in host in a frame (or a pop-up in

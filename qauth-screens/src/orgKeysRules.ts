@@ -176,8 +176,9 @@ export function canRevokeHere(k: { revocableHere?: boolean; revokedAt?: string }
 }
 
 /** The words for a failed call, as a message key, from its HTTP status and code ("" = show the server's own sentence). */
-export function errorWordsKey(status: number | undefined, code: string | undefined): "" | "fresh.body" | "okeys.err.signedOut" | "okeys.err.forbidden" | "okeys.err.gone" | "okeys.err.conflict" | "okeys.err.refused" | "okeys.err.other" | "kedit.err.expired" {
-  if (code === "FRESH_SIGN_IN_REQUIRED") return "fresh.body";
+export function errorWordsKey(status: number | undefined, code: string | undefined): "" | "ended.body" | "needsClient.body" | "okeys.err.signedOut" | "okeys.err.forbidden" | "okeys.err.gone" | "okeys.err.conflict" | "okeys.err.refused" | "okeys.err.other" | "kedit.err.expired" {
+  if (code === "SESSION_ENDED") return "ended.body";
+  if (code === "TOKEN_NEEDS_CLIENT") return "needsClient.body";
   if (code === "KEY_EXPIRED") return "kedit.err.expired";
   switch (status) {
     case 401:

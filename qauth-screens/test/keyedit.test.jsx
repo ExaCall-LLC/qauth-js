@@ -117,11 +117,8 @@ describe("the screens", () => {
   ];
   const routes = { [`${base}/api-keys`]: keys, [`${base}/org-permissions`]: [], [`${base}/key-options?apps=app1`]: { permissions: [{ id: "p1", key: "jobs:run", name: "Run jobs", group: "", apiId: "app1", apiName: "Portal", canGive: true }, { id: "p2", key: "jobs:read", name: "Read jobs", group: "", apiId: "app1", apiName: "Portal", canGive: true }], powers: [], apis: [], maxDays: 365, neverOk: true } };
 
-  it("an app's key: the off one says so, offers On; adding a permission asks to confirm it's you", async () => {
-    const tr = fakeTransport(routes, (m, p, b) => {
-      if (m === "PATCH" && !b.password) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "a@b.test", password: true, code: false, passkey: false });
-      return {};
-    });
+  it("an app's key: the off one says so, offers On; adding a permission saves with no proof asked (EXA-1384)", async () => {
+    const tr = fakeTransport(routes);
     const el = await render(<QAuthScreens transport={tr}><OrgApiKeys orgId="o1" appId="app1" /></QAuthScreens>);
     expect(el.textContent).toContain("Switched off");
     expect([...el.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Switch on").length).toBe(1);
@@ -136,14 +133,10 @@ describe("the screens", () => {
     expect(d.textContent).toContain("Read jobs");
     await act(async () => button(d, "Save changes").click());
     await wait();
-    d = lastDialog();
-    expect(d.textContent).toContain("Current password");
-    await act(async () => setValue(d.querySelector('input[type="password"]'), "pw-1"));
-    await act(async () => button(d, "Continue").click());
-    await wait();
+    expect(document.body.textContent).not.toContain("Current password");
     const patch = tr.calls.filter((c) => c[0] === "PATCH").pop();
     expect(patch[1]).toBe(`${base}/api-keys/k1`);
-    expect(patch[2]).toEqual({ permissions: ["p1", "p2"], password: "pw-1" });
+    expect(patch[2]).toEqual({ permissions: ["p1", "p2"] });
   });
 
   it("switching off posts to /disable and switching on to /enable", async () => {

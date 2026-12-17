@@ -7,6 +7,11 @@
  * - `message`: plain words you can show,
  * - `requestId`: qAuth's request id, for support (when qAuth answered),
  * - `retryAfter`: seconds to wait before trying again (on 429 and 503 when qAuth says so).
+ *
+ * Answers worth handling: 401 `SESSION_ENDED` (the token's sign-in is over: sign in again), 403 `TOKEN_NEEDS_CLIENT`
+ * (a security change with a token that names no client), 403 `EMAIL_CHECK_NEEDED` (`data.emailCheck` = the masked
+ * email: repeat the call with `emailCode`). qAuth never asks for a proof before an action; your app decides
+ * (`codes.send` / `codes.check`).
  */
 export class QAuthError extends Error {
   readonly status: number;

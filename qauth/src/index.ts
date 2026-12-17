@@ -634,24 +634,22 @@ export interface KeyCreatedVia {
   clientId: string;
 }
 
-/** What apiKeys.update changes; a field left out stays. Adding permissions needs the person's confirm (Proof); removing never does. */
+/** What apiKeys.update changes; a field left out stays. qAuth asks no proof for it (your app decides when a change needs a code: `codes.send` / `codes.check`). */
 export type UpdateApiKey = {
   name?: string;
   /** The key's whole new list of API permission ids (only your own API's). */
   permissions?: string[];
   /**
-   * A new end date (EXA-1083): earlier always works; later (or `noExpiry`) gives more and needs the confirm (Proof),
-   * stays within the API's limit counted from now for a key your app made, and is refused for a key that already
-   * expired (409 KEY_EXPIRED: make a new one).
+   * A new end date (EXA-1083): stays within the API's limit counted from now for a key your app made, and is
+   * refused for a key that already expired (409 KEY_EXPIRED: make a new one).
    */
   expiresAt?: string;
   /** Take the end date away (not for a key made from an app). */
   noExpiry?: boolean;
-} & Proof;
+} & LegacyProof;
 
 /**
- * What tokens.update changes (EXA-1083); a field left out stays. Taking away (fewer permissions, an earlier end date)
- * needs no confirm; giving more (a permission, a later end date, `noExpiry`) needs the person's Proof.
+ * What tokens.update changes (EXA-1083); a field left out stays. qAuth asks no proof for a change.
  * Only qAuth's own My account (a Console or Portal session) may call these routes: with a product's access token qAuth
  * answers 403, so they are for code running inside the Console or Portal, not for a product's backend.
  */
@@ -660,7 +658,7 @@ export type UpdatePersonalToken = {
   permissions?: string[];
   expiresAt?: string;
   noExpiry?: boolean;
-} & Proof;
+} & LegacyProof;
 
 /** One API permission a key made by your app may carry. */
 export interface KeyPermissionChoice {
@@ -719,12 +717,11 @@ export interface NewApiKey {
   noExpiry?: boolean;
   /** The organization's own qAuth permissions the key carries (`apiKeys.options().powers`): never more than the person holds, never the Owners power. */
   powers?: string[];
-  /**
-   * The person confirms it's them (403 CONFIRM_NEEDED says which to ask):
-   * their password, plus a code from their authenticator app or by SMS.
-   */
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). Your app decides when to ask a code (`codes.send` / `codes.check`). */
   password?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
   code?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
   phoneCode?: string;
 }
 
@@ -742,12 +739,11 @@ export interface NewPersonalToken {
   permissions: string[];
   /** From your app: at most the API's limit (default 90 days); left out, that limit. */
   expiresAt?: string;
-  /**
-   * From your app: the person confirms it's them (403 CONFIRM_NEEDED says which to ask): their password, plus a code from
-   * their authenticator app or by SMS. Not needed from qAuth's own My account.
-   */
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). Your app decides when to ask a code (`codes.send` / `codes.check`). */
   password?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
   code?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
   phoneCode?: string;
 }
 
@@ -1001,13 +997,31 @@ export interface MySecurity {
 }
 
 /**
- * The person confirms it's them: their password, plus a code from their
- * authenticator app when they have one (both are needed then). A 403
- * CONFIRM_NEEDED says what is missing (its data: { password, code, passkey,
- * phone, emailCheck }).
+ * What a call may carry with it. qAuth no longer asks for a proof before an action: `password`, `code` and
+ * `phoneCode` are ignored (and never sent), kept so existing code still compiles. Your app decides when an action
+ * needs a code (`codes.send` / `codes.check`). Only `emailCode` is read: after an admin reset of second steps, the
+ * first new one answers 403 `EMAIL_CHECK_NEEDED` (`error.data.emailCheck` = the masked verified email) and asks the code
+ * POST /v1/me/confirm/email sent there.
  */
-export type Proof = { password?: string; code?: string; /** the code POST /v1/me/confirm/phone sent (a person whose second step is their phone) */ phoneCode?: string;
-  /** After an admin reset of second steps, the first new one also asks for the code POST /v1/me/confirm/email sent to the verified email (CONFIRM_NEEDED's data.emailCheck) */ emailCode?: string };
+export type Proof = {
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
+  password?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
+  code?: string;
+  /** @deprecated qAuth no longer asks for a proof; ignored (and not sent). */
+  phoneCode?: string;
+  /** The code POST /v1/me/confirm/email sent to the verified email, answering 403 `EMAIL_CHECK_NEEDED` (after an admin reset of second steps). */
+  emailCode?: string;
+};
+
+/** The fields of a body that are a proof of old: only `emailCode` is ever sent. */
+type LegacyProof = Pick<Proof, "password" | "code" | "phoneCode">;
+
+/** Drops the ignored proof fields from a request body (`emailCode` stays). */
+const noProof = <T extends object>(o: T | undefined): Omit<T, "password" | "code" | "phoneCode"> => {
+  const { password: _p, code: _c, phoneCode: _ph, ...rest } = (o ?? {}) as Record<string, unknown>;
+  return rest as Omit<T, "password" | "code" | "phoneCode">;
+};
 
 export interface SessionInfo {
   id: string;
@@ -1458,12 +1472,12 @@ export class OrgClient {
 
   readonly apiKeys = {
     list: (): Promise<Page<ApiKey>> => this.t.list(this.p("/api-keys")),
-    create: (k: NewApiKey): Promise<MintedApiKey> => this.t.call("POST", this.p("/api-keys"), k),
+    create: (k: NewApiKey): Promise<MintedApiKey> => this.t.call("POST", this.p("/api-keys"), noProof(k)),
     /** What a key made by your app may carry (your app's APIs' permissions, the organization's own qAuth powers, what the person may give) and how long it may live. */
     options: (apps?: string[]): Promise<KeyOptions> => this.t.call("GET", this.p("/key-options"), undefined, apps?.length ? { apps: apps.join(",") } : undefined),
     revoke: (keyId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/api-keys/${seg(keyId)}`)),
     /** Change the name, permissions and end date of a key your app made; removing works on its next use. */
-    update: (keyId: string, u: UpdateApiKey): Promise<ApiKey> => this.t.call("PATCH", this.p(`/api-keys/${seg(keyId)}`), u),
+    update: (keyId: string, u: UpdateApiKey): Promise<ApiKey> => this.t.call("PATCH", this.p(`/api-keys/${seg(keyId)}`), noProof(u)),
     /** Switch a key off: refused on every use, secret and permissions kept. */
     disable: (keyId: string): Promise<ApiKey> => this.t.call("POST", this.p(`/api-keys/${seg(keyId)}/disable`)),
     /** End a switch-off (never a pause the system made). */
@@ -1584,14 +1598,13 @@ export class PersonClient {
     choices: (orgId: string): Promise<Page<TokenChoice>> => this.t.list("/v1/me/token-choices", { org: orgId }),
     /**
      * Make a personal token. With your app's token (EXA-626): only when your app's personalTokensFromApp setting is on
-     * (else 403), within the platform's freshSignInMinutes of a sign-in to your app (else 403 FRESH_SIGN_IN_REQUIRED), with
-     * the person's confirm step (403 CONFIRM_NEEDED), only your own API's permissions (another API's: 403), ending within
+     * (else 403), only your own API's permissions (another API's: 403), ending within
      * the API's limit; the token names your app (createdVia) and the person is emailed.
      */
-    create: (tk: NewPersonalToken): Promise<MintedApiKey> => this.t.call("POST", "/v1/me/tokens", tk),
+    create: (tk: NewPersonalToken): Promise<MintedApiKey> => this.t.call("POST", "/v1/me/tokens", noProof(tk)),
     revoke: (tokenId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/v1/me/tokens/${seg(tokenId)}`),
     /** Edit a personal token (EXA-1083). qAuth's own My account only: with a product's token it is 403. */
-    update: (tokenId: string, u: UpdatePersonalToken): Promise<ApiKey> => this.t.call("PATCH", `/v1/me/tokens/${seg(tokenId)}`, u),
+    update: (tokenId: string, u: UpdatePersonalToken): Promise<ApiKey> => this.t.call("PATCH", `/v1/me/tokens/${seg(tokenId)}`, noProof(u)),
     /** Switch a token off: refused everywhere like a revoked one, secret and end date kept. My account only (403 otherwise). */
     disable: (tokenId: string): Promise<ApiKey> => this.t.call("POST", `/v1/me/tokens/${seg(tokenId)}/disable`),
     /** End a switch-off; the end date is as it was. My account only (403 otherwise). */
@@ -1649,19 +1662,13 @@ export class PersonClient {
   };
 
   /**
-   * My account. Every change to second steps (setting up or removing the
-   * authenticator app or a phone, removing a passkey, new recovery codes)
-   * needs the person to confirm it's them (Proof); never a set-up first.
-   * Wrong proofs count toward the account's lockout.
-   *
-   * Changes to how the person signs in (password, authenticator app, phone,
-   * passkeys, recovery codes) with your app's token also
-   * need a recent sign-in to your app with their own credentials (the
-   * platform's freshSignInMinutes) or a step-up there: else 403
-   * FRESH_SIGN_IN_REQUIRED (send them to sign in again, then retry). A
-   * password in the request never stands in for it, and the token must be
-   * a JWT access token (opaque tokens can't). Reads and sign-outs are not
-   * affected.
+   * My account. qAuth asks no proof (password, code, passkey) before a change: your app decides when an action
+   * needs a code (`codes.send` / `codes.check`). The answers to know:
+   * - 401 `SESSION_ENDED`: the token's sign-in is over; send the person to sign in again.
+   * - 403 `TOKEN_NEEDS_CLIENT`: a security change with a token that names no client; sign in through your app's client.
+   * - 403 `EMAIL_CHECK_NEEDED` (`error.data.emailCheck`, the masked email): after an admin reset of second steps, the
+   *   first new one asks the code POST /v1/me/confirm/email emails; send it again as `emailCode`.
+   * The token must be a JWT access token for security changes (opaque tokens can't).
    */
   readonly account = {
     security: (): Promise<MySecurity> => this.t.call("GET", "/v1/me/security"),
@@ -1674,32 +1681,33 @@ export class PersonClient {
      * passkey and token changes, and what an admin did to their account.
      */
     activity: (q: Omit<AuditQuery, "actor" | "target"> = {}): Promise<Page<AuditEntry>> => this.t.list("/v1/me/activity", q as Query),
-    changePassword: (current: string, next: string): Promise<{ updated: boolean }> =>
-      this.t.call("PUT", "/v1/me/password", { current, new: next }),
+    /** `current` is ignored (qAuth asks for no proof); only the new password is sent. */
+    changePassword: (_current: string, next: string): Promise<{ updated: boolean }> =>
+      this.t.call("PUT", "/v1/me/password", { new: next }),
     authenticator: {
       /** Returns the otpauth:// address (show it as a QR code) and its secret. */
-      start: (proof: Proof = {}): Promise<{ uri: string; secret: string }> => this.t.call("POST", "/v1/me/authenticator", proof),
+      start: (proof: Proof = {}): Promise<{ uri: string; secret: string }> => this.t.call("POST", "/v1/me/authenticator", noProof(proof)),
       verify: (code: string): Promise<{ updated: boolean }> => this.t.call("POST", "/v1/me/authenticator/verify", { code }),
-      remove: (proof: Proof): Promise<{ removed: boolean }> => this.t.call("DELETE", "/v1/me/authenticator", proof),
+      remove: (_proof?: Proof): Promise<{ removed: boolean }> => this.t.call("DELETE", "/v1/me/authenticator", {}),
     },
     phone: {
       /** Sends a code to the number; it is saved once verify() gets the right code. */
-      add: (phone: string, proof: Proof = {}): Promise<{ codeSentTo: string }> => this.t.call("POST", "/v1/me/phone", { phone, ...proof }),
+      add: (phone: string, proof: Proof = {}): Promise<{ codeSentTo: string }> => this.t.call("POST", "/v1/me/phone", { phone, ...noProof(proof) }),
       verify: (code: string): Promise<{ updated: boolean }> => this.t.call("POST", "/v1/me/phone/verify", { code }),
-      remove: (proof: Proof): Promise<{ removed: boolean }> => this.t.call("DELETE", "/v1/me/phone", proof),
+      remove: (_proof?: Proof): Promise<{ removed: boolean }> => this.t.call("DELETE", "/v1/me/phone", {}),
     },
     passkeys: {
       /** Removes one of the person's passkeys (they are listed in security()). */
-      remove: (passkeyId: string, proof: Proof): Promise<{ removed: boolean }> =>
-        this.t.call("DELETE", `/v1/me/passkeys/${seg(passkeyId)}`, proof),
+      remove: (passkeyId: string, _proof?: Proof): Promise<{ removed: boolean }> =>
+        this.t.call("DELETE", `/v1/me/passkeys/${seg(passkeyId)}`, {}),
       /**
        * Add a passkey on your app's page when your server keeps the tokens
        * (EXA-630): your page calls your own endpoints, which call these with
        * the person's token, passing the options and the browser's answer
        * through. `origin` is your page's origin (the browser's answer must
-       * name it). `begin` throws 403 STEP_NEEDED (`error.data.ways`) when the
-       * sign-in isn't fresh by the app's passkeyAddFreshness: answer it with
-       * `step` and `verifyStep`, then begin again.
+       * name it). qAuth asks no proof or fresh sign-in (the retired
+       * passkeyAddFreshness setting is ignored); if your server asks a check,
+       * `step` and `verifyStep` do it.
        */
       begin: (opts: { origin: string; popup?: boolean }): Promise<PasskeyBegin> => this.t.call("POST", "/v1/me/passkeys/begin", opts),
       finish: (opts: { origin: string; ceremony: string; credential: unknown; name?: string }): Promise<{ id: string; name: string; rpId: string }> =>
@@ -1709,8 +1717,8 @@ export class PersonClient {
       verifyStep: (opts: { origin: string; way: "passkey" | "code" | "sms" | "email"; step?: string; answer?: unknown; code?: string }): Promise<{ confirmed: boolean; at: string }> =>
         this.t.call("POST", "/v1/me/passkeys/step/verify", opts),
     },
-    /** Ten new single-use codes, shown once (the old ones stop working). Proof needed when codes exist. */
-    recoveryCodes: (proof?: Proof): Promise<{ codes: string[] }> => this.t.call("POST", "/v1/me/recovery-codes", proof ?? {}),
+    /** Ten new single-use codes, shown once (the old ones stop working). No proof is asked; `emailCode` answers 403 `EMAIL_CHECK_NEEDED`. */
+    recoveryCodes: (proof?: Proof): Promise<{ codes: string[] }> => this.t.call("POST", "/v1/me/recovery-codes", noProof(proof)),
     sessions: {
       /**
        * The sessions your app signed in (the access token's `client_id`); not the person's others. With a token
@@ -1724,11 +1732,11 @@ export class PersonClient {
        */
       end: (sessionId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/v1/me/sessions/${seg(sessionId)}`),
       /**
-       * Signs the person out everywhere, here too: their tokens stop working at once. From your app the person
-       * confirms it's them first: without a `proof` (or with too little) qAuth answers 403 `CONFIRM_NEEDED` (what to
-       * ask is in `error.data`); ask, then call again with the proof. Or send them to qAuth's `/ui/signout` page.
+       * Signs the person out everywhere, here too: their tokens stop working at once. qAuth asks no proof; if your
+       * app wants a code first, use `codes.send` / `codes.check` before calling. The argument is ignored. Or send
+       * them to qAuth's `/ui/signout` page.
        */
-      endAll: (proof?: Proof): Promise<{ removed: boolean; count: number }> => this.t.call("DELETE", "/v1/me/sessions", proof ?? {}),
+      endAll: (_proof?: Proof): Promise<{ removed: boolean; count: number }> => this.t.call("DELETE", "/v1/me/sessions", {}),
       /**
        * The session's sign-out rules and time left (sessionId = the ID token's sid). With single sign-on
        * several apps share one sid, each with its own rules: pass your OAuth clientId (required then, unless your access token names it).
@@ -1765,18 +1773,17 @@ export class PersonClient {
        * Every device of a type (and app). Name your own device so it stays signed in (`session`:
        * your ID token's sid, or `keep`: its device id), or pass `includeCurrent` to sign it out
        * too; with neither qAuth answers 400 (it never guesses which device is yours). From your app
-       * this reaches across apps, so the person confirms it's them: without a `proof` qAuth answers
-       * 403 `CONFIRM_NEEDED`. `signOut` and `update` work on your app's own devices only (else 403
+       * this reaches across apps; qAuth asks no proof (the app decides: `codes.send` / `codes.check`;
+       * the second argument is ignored). `signOut` and `update` work on your app's own devices only (else 403
        * `NOT_YOUR_SESSION`); `list` shows only your app's devices, the count of the rest is `otherDevices`.
        */
-      signOutAll: (opts: { type?: DeviceType; app?: string; session?: string; keep?: string; includeCurrent?: boolean } = {}, proof?: Proof): Promise<{ removed: boolean; count: number }> =>
-        this.t.call("DELETE", "/v1/me/devices", proof ?? {}, {
+      signOutAll: (opts: { type?: DeviceType; app?: string; session?: string; keep?: string; includeCurrent?: boolean } = {}, _proof?: Proof): Promise<{ removed: boolean; count: number }> =>
+        this.t.call("DELETE", "/v1/me/devices", {}, {
           type: opts.type, app: opts.app, session: opts.session, keep: opts.keep, includeCurrent: opts.includeCurrent ? "true" : undefined,
         }),
       /**
        * Add a device: a single-use code (no I, O, 0 or 1) the device types under "Enter a pairing code".
-       * Needs a recent sign-in to your app (a step-up when the app asks a second step): else 403
-       * `FRESH_SIGN_IN_REQUIRED`. `clientId`: your OAuth client, when your access token doesn't name it.
+       * qAuth asks no new sign-in for it (your app decides). `clientId`: your OAuth client, when your access token doesn't name it.
        */
       pairingCode: (appId: string, opts: { clientId?: string } = {}): Promise<PairingCode> =>
         this.t.call("POST", "/v1/me/pairing-codes", { appId }, { client: opts.clientId }),
@@ -1789,7 +1796,6 @@ export class PersonClient {
        * throws 409 `CONFIRM_PLACE` until the person confirms (`confirmPlace`).
        * At the app's limit: 409 `SESSION_LIMIT` with the sessions in
        * `error.data.sessions`; pass the ones the person picked in `signOut`.
-       * Needs a recent sign-in to your app (403 `FRESH_SIGN_IN_REQUIRED`).
        */
       approve: (code: string, opts: { number?: number; confirmPlace?: boolean; signOut?: string[]; clientId?: string } = {}): Promise<{ decision: "approve"; device: string }> =>
         this.t.call("POST", `/v1/me/device-approvals/${seg(code)}`, { decision: "approve", number: opts.number, confirmPlace: opts.confirmPlace, signOut: opts.signOut ?? [] }, { client: opts.clientId }),
@@ -1941,7 +1947,7 @@ export interface SessionSettings {
   singleSignOn: "" | "let_in" | "quick_check" | "full_sign_in";
   /** Coming back after being away, under `let_in`: ask a quick check after this many minutes, `never`, or the tenant's default. `always` is no value of it any more: qAuth saves it as `singleSignOn: "quick_check"`. */
   reverifyOnReuse: ReverifyOnReuse;
-  /** Adding a passkey from the app's own page (createPasskey): "session" (default) or minutes since the sign-in's second step. */
+  /** Retired (qAuth EXA-1384): ignored, always "session". qAuth asks no fresh sign-in before an app adds a passkey. */
   passkeyAddFreshness: "session" | number;
   /** Development only: the add-a-passkey API answers localhost origins of the redirect URIs too (off by default). */
   passkeyAddDevOrigins: boolean;

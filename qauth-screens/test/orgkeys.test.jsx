@@ -94,7 +94,8 @@ describe("the rules", () => {
     expect(canRevokeHere({ revocableHere: false })).toBe(false);
     expect(canRevokeHere({})).toBe(false);
     expect(canRevokeHere({ revocableHere: true, revokedAt: "2026-12-01T00:00:00Z" })).toBe(false);
-    expect(errorWordsKey(403, "FRESH_SIGN_IN_REQUIRED")).toBe("fresh.body");
+    expect(errorWordsKey(401, "SESSION_ENDED")).toBe("ended.body");
+    expect(errorWordsKey(403, "TOKEN_NEEDS_CLIENT")).toBe("needsClient.body");
     expect(errorWordsKey(403, "X")).toBe("okeys.err.forbidden");
     expect(errorWordsKey(404, "X")).toBe("okeys.err.gone");
     expect(errorWordsKey(422, "X")).toBe("okeys.err.refused");
@@ -181,9 +182,9 @@ describe("orphaned keys", () => {
     expect(el.textContent).toContain("You adopted Billing sync.");
   });
 
-  it("a key that appoints Owners says so, and a stale sign-in becomes 'sign in again', not a code", async () => {
+  it("a key that appoints Owners says so, and an ended sign-in becomes 'sign in again', not a code", async () => {
     const tr = fakeTransport(routes, (m, p) => {
-      if (p.endsWith("/k2/adopt")) throw new ScreenError(403, "FRESH_SIGN_IN_REQUIRED", "Making a key ... FRESH", undefined);
+      if (p.endsWith("/k2/adopt")) throw new ScreenError(401, "SESSION_ENDED", "Making a key ... ENDED", undefined);
       return {};
     });
     let signedAgain = 0;
@@ -192,12 +193,12 @@ describe("orphaned keys", () => {
     await wait();
     let d = lastDialog();
     expect(d.textContent).toContain("appoints and removes Owners");
-    expect(d.textContent).toContain("recent sign-in");
+    expect(d.textContent).not.toContain("recent sign-in");
     await act(async () => buttons(d).filter((b) => b.textContent.trim() === "Adopt").pop().click());
     await wait();
     d = lastDialog();
     expect(d.textContent).toContain("Sign in again");
-    expect(document.body.textContent).not.toContain("FRESH_SIGN_IN_REQUIRED");
+    expect(document.body.textContent).not.toContain("SESSION_ENDED");
     await act(async () => buttons(d).find((b) => /sign in/i.test(b.textContent)).click());
     expect(signedAgain).toBe(1);
   });
@@ -259,11 +260,8 @@ describe("the organization's API keys", () => {
     expect(d.textContent).not.toContain("made in the qAuth Console");
   });
 
-  it("makes a key from API permissions: no scopes, no powers unless ticked, an end date, and what 'confirm it's you' asks", async () => {
-    const tr = fakeTransport(routes, (m, p, b) => {
-      if (p.endsWith("/api-keys") && m === "POST" && !b.password) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "boss@shop.test", password: true, code: false, passkey: false });
-      return { secret: "qak_secret_value" };
-    });
+  it("makes a key from API permissions: no scopes, no powers unless ticked, an end date, and no proof asked", async () => {
+    const tr = fakeTransport(routes, () => ({ secret: "qak_secret_value" }));
     const el = await render(<QAuthScreens transport={tr}><OrgApiKeys orgId="o1" appId="app1" /></QAuthScreens>);
     await act(async () => button(el, "New API key").click());
     await wait();
@@ -273,15 +271,11 @@ describe("the organization's API keys", () => {
     await act(async () => d.querySelectorAll('[role="checkbox"], input[type="checkbox"]')[0].click());
     await act(async () => button(d, "Create key").click());
     await wait();
-    d = lastDialog();
-    expect(d.textContent).toContain("Current password");
-    await act(async () => setValue(d.querySelector('input[type="password"]'), "pw-1"));
-    await act(async () => button(d, "Continue").click());
-    await wait();
+    expect(document.body.textContent).not.toContain("Current password");
     const post = tr.calls.filter((c) => c[0] === "POST" && c[1] === `${base}/api-keys`).pop()[2];
     expect(post.name).toBe("Backend");
     expect(post.permissions).toEqual(["p1"]);
-    expect(post.password).toBe("pw-1");
+    expect("password" in post || "code" in post || "phoneCode" in post).toBe(false);
     expect("scopes" in post || "powers" in post || "fromRole" in post).toBe(false);
     expect(Date.parse(post.expiresAt)).toBeGreaterThan(Date.now());
     expect([...lastDialog().querySelectorAll("input")].some((i) => i.value === "qak_secret_value")).toBe(true);

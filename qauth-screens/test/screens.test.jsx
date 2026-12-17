@@ -223,80 +223,32 @@ describe("screens render", () => {
     expect(document.body.textContent).not.toContain("Confirm it's you");
   });
 
-  it("Confirm it's you: asks only what the person has, keeps the page, then goes on", async () => {
+  it("qAuth asks no proof (EXA-1384): removing the authenticator and signing out everywhere just run, with nothing sent as a proof", async () => {
     const tr = fakeTransport({
-      "/v1/me/security": { email: "admin@tenant.test", hasPassword: true, companyManaged: false, authenticator: true, recoveryCodes: 3, passkeys: [], passkeysHere: true, offered: { authenticator: true, phone: false } },
-    });
-    let asked = 0;
-    tr.send = async (m, p, b) => {
-      tr.calls.push([m, p, b]);
-      if (p === "/v1/me/authenticator" && m === "DELETE" && !(b && b.password && b.code)) {
-        asked++;
-        throw new ScreenError(403, "CONFIRM_NEEDED", "Confirm it's you to make this change.", { email: "admin@tenant.test", password: true, code: true, passkey: false });
-      }
-      return {};
-    };
-    const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
-    const removeAuth = [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove");
-    await act(async () => removeAuth.click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog.textContent).toContain("Confirm it's you");
-    const inputs = [...dialog.querySelectorAll("input")];
-    expect(inputs.find((i) => i.value === "admin@tenant.test").readOnly).toBe(true);
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => {
-      const pw = inputs.find((i) => i.type === "password"); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true }));
-      const code = inputs.find((i) => i.inputMode === "numeric"); set.call(code, "123456"); code.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(asked).toBe(1);
-    expect(tr.calls.filter((c) => c[1] === "/v1/me/authenticator").pop()[2]).toEqual({ password: "pw-1", code: "123456" });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-  });
-
-  it("Sessions from a product's page: counts the person's other apps; signing out everywhere asks to confirm it's them (EXA-1095)", async () => {
-    const tr = fakeTransport({
-      "/v1/me/security": { email: "lina@shop.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
+      "/v1/me/security": { email: "lina@shop.test", hasPassword: true, companyManaged: false, authenticator: true, recoveryCodes: 3, passkeys: [], offered: { authenticator: true, phone: false } },
       "/v1/me/sessions": [{ id: "s1", createdAt: "2026-11-15T10:00:00Z", lastUsed: "2026-11-15T11:00:00Z", device: "Lina's laptop" }],
       "/v1/me/activity?limit=20": [],
     });
     tr.getWithMeta = async (p) => ({ data: await tr.get(p), meta: p === "/v1/me/sessions" ? { otherSessions: 2 } : {} });
-    let asked = 0;
-    tr.send = async (m, p, b) => {
-      tr.calls.push([m, p, b]);
-      if (m === "DELETE" && p === "/v1/me/sessions" && !(b && b.password)) {
-        asked++;
-        throw new ScreenError(403, "CONFIRM_NEEDED", "Confirm it's you to make this change.", { email: "lina@shop.test", password: true, code: false, passkey: false });
-      }
-      return {};
-    };
     const el = await render(<QAuthScreens transport={tr}><MyAccount activity={false} tokens={false} /></QAuthScreens>);
-    expect(el.textContent).toContain("Lina's laptop");
     expect(el.textContent).toContain("You're also signed in on 2 other apps and devices.");
+    await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull(); // no "confirm it's you"
+    expect(tr.calls.filter((c) => c[1] === "/v1/me/authenticator").pop()).toEqual(["DELETE", "/v1/me/authenticator", {}]);
     await act(async () => button(el, "Sign out everywhere").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog.textContent).toContain("Confirm it's you");
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => {
-      const pw = [...dialog.querySelectorAll("input")].find((i) => i.type === "password"); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(asked).toBe(1);
-    expect(tr.calls.filter((c) => c[0] === "DELETE" && c[1] === "/v1/me/sessions").pop()[2]).toEqual({ password: "pw-1" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(tr.calls.filter((c) => c[0] === "DELETE" && c[1] === "/v1/me/sessions").pop()[2]).toEqual({});
   });
 
-  it("a change from a product's page without a recent sign-in asks to sign in again (FRESH_SIGN_IN_REQUIRED)", async () => {
+  it("a call that answers SESSION_ENDED says the sign-in is over and offers to sign in again", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
     });
     tr.send = async (m, p, b) => {
       tr.calls.push([m, p, b]);
-      if (p === "/v1/me/authenticator") throw new ScreenError(403, "FRESH_SIGN_IN_REQUIRED", "Sign in again, then try again.");
+      if (p === "/v1/me/authenticator") throw new ScreenError(401, "SESSION_ENDED", "server words", { reason: "session_ended" });
       return {};
     };
     let signIns = 0;
@@ -304,19 +256,21 @@ describe("screens render", () => {
     await act(async () => button(el, "Set up").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog.textContent).toContain("Sign in again to make this change");
+    expect(dialog.textContent).toContain("You were signed out");
+    expect(dialog.textContent).toContain("Your sign-in is over");
     expect(dialog.querySelector('input[type="password"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("server words");
     await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Sign in again").click());
     expect(signIns).toBe(1);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it("FRESH_SIGN_IN_REQUIRED outside the confirm dialog (a password change) is said in the screens' words; an inline onSignInAgain never reloads", async () => {
+  it("SESSION_ENDED on a password change is said in the screens' words (Arabic too); an inline onSignInAgain never reloads", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
     });
     tr.send = async (m, p) => {
-      if (p === "/v1/me/password") throw new ScreenError(403, "FRESH_SIGN_IN_REQUIRED", "server words");
+      if (p === "/v1/me/password") throw new ScreenError(401, "SESSION_ENDED", "server words");
       return {};
     };
     const el = document.createElement("div");
@@ -335,46 +289,38 @@ describe("screens render", () => {
     });
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "تغيير كلمة المرور" || b.className.includes("primary") || b.getAttribute("data-variant") === "primary").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(el.textContent).toContain("لحمايتك");
+    expect(document.body.textContent).toContain("انتهى تسجيل دخولك");
+    expect(document.body.textContent).not.toContain("server words");
+    await act(async () => root.unmount()); // the "sign in again" window goes with the screens
+    el.remove();
+  });
+
+  it("TOKEN_NEEDS_CLIENT is said plainly in the screen's words, with no dialog and no sign-in offer", async () => {
+    const tr = fakeTransport({
+      "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
+    });
+    tr.send = async (m, p) => {
+      if (p === "/v1/me/authenticator") throw new ScreenError(403, "TOKEN_NEEDS_CLIENT", "server words", { reason: "no_client" });
+      return {};
+    };
+    const el = await render(<QAuthScreens transport={tr} onSignInAgain={() => {}}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
+    await act(async () => button(el, "Set up").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(el.textContent).toContain("needs a sign-in through this app");
     expect(el.textContent).not.toContain("server words");
   });
 
-  it("someone whose second step is their phone confirms with the password and a code by SMS", async () => {
-    const tr = fakeTransport({
-      "/v1/me/security": { email: "p@b.test", hasPassword: true, companyManaged: false, authenticator: false, phone: "+966•••••0001", recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: true } },
-    });
-    tr.send = async (m, p, b) => {
-      tr.calls.push([m, p, b]);
-      if (p === "/v1/me/confirm/phone") return { codeSentTo: "+966•••••0001" };
-      if (p === "/v1/me/authenticator" && m === "POST" && !(b && b.password && b.phoneCode)) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "p@b.test", password: true, code: false, passkey: false, phone: "+966•••••0001" });
-      return { uri: "otpauth://totp/x?secret=A", secret: "A" };
-    };
-    const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
-    await act(async () => button(el, "Set up").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const dialog = () => document.querySelector('[role="dialog"]');
-    await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent.startsWith("Text a code")).click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => {
-      const inputs = [...dialog().querySelectorAll("input")];
-      const pw = inputs.find((i) => i.type === "password"); set.call(pw, "pw"); pw.dispatchEvent(new Event("input", { bubbles: true }));
-      const sms = inputs.find((i) => i.inputMode === "numeric"); set.call(sms, "4821"); sms.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(tr.calls.filter((c) => c[1] === "/v1/me/authenticator").pop()[2]).toEqual({ password: "pw", phoneCode: "4821" });
-    expect(dialog()).toBeNull();
-  });
-
-  it("after an admin reset, a recent sign-in still asks the code emailed to the person (alone), then goes on", async () => {
+  it("EMAIL_CHECK_NEEDED (after an admin reset) asks the code emailed to the person, alone, then repeats the call with emailCode", async () => {
     const tr = fakeTransport({
       "/v1/me/security": { email: "p@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [], offered: { authenticator: true, phone: false } },
     });
+    let codes = 0;
     tr.send = async (m, p, b) => {
       tr.calls.push([m, p, b]);
       if (p === "/v1/me/confirm/email") return { codeSentTo: "p•••@b.test" };
-      if (p === "/v1/me/authenticator" && m === "POST" && !(b && b.emailCode)) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "p@b.test", password: false, code: false, passkey: false, emailCheck: "p•••@b.test" });
+      if (p === "/v1/me/authenticator" && m === "POST" && !(b && b.emailCode)) throw new ScreenError(403, "EMAIL_CHECK_NEEDED", "x", { emailCheck: "p•••@b.test" });
+      if (p === "/v1/me/authenticator" && m === "POST" && b.emailCode === "000000") { codes++; throw new ScreenError(403, "EMAIL_CHECK_NEEDED", "That code is not right.", { emailCheck: "p•••@b.test" }); }
       return { uri: "otpauth://totp/x?secret=A", secret: "A" };
     };
     const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
@@ -382,39 +328,26 @@ describe("screens render", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     const dialog = () => document.querySelector('[role="dialog"]');
     expect(dialog().textContent).toContain("reset by an admin");
-    expect([...dialog().querySelectorAll("input")].some((i) => i.type === "password")).toBe(false);
+    expect([...dialog().querySelectorAll("input")].length).toBe(0); // no password, no code, no passkey: only the emailed code, after it is sent
     await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Email a code to p•••@b.test").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => {
-      const code = [...dialog().querySelectorAll("input")].find((i) => i.inputMode === "numeric"); set.call(code, "246810"); code.dispatchEvent(new Event("input", { bubbles: true }));
+    const type = async (v) => act(async () => {
+      const code = [...dialog().querySelectorAll("input")].find((i) => i.inputMode === "numeric"); set.call(code, v); code.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await type("000000");
+    await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(codes).toBe(1);
+    expect(dialog().textContent).toContain("That code is not right."); // stays, with the reason
+    await type("246810");
     await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(tr.calls.filter((c) => c[1] === "/v1/me/authenticator").pop()[2]).toEqual({ emailCode: "246810" });
     expect(dialog()).toBeNull();
   });
 
-  it("someone whose second step is a passkey confirms with it (no password field)", async () => {
-    const tr = fakeTransport({
-      "/v1/me/security": { email: "a@b.test", hasPassword: true, companyManaged: false, authenticator: false, recoveryCodes: 0, passkeys: [{ id: "pk1", name: "Mac" }], passkeysHere: true, offered: { authenticator: true, phone: false } },
-    });
-    tr.send = async (m, p, b) => {
-      tr.calls.push([m, p, b]);
-      if (p === "/v1/me/passkeys" && !b?.passkey) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "a@b.test", password: true, code: false, passkey: true });
-      return {};
-    };
-    const el = await render(<QAuthScreens transport={tr}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
-    await act(async () => button(el, "Add a passkey").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog.textContent).toContain("Confirm it's you to add a passkey");
-    expect(dialog.textContent).toContain("Use a passkey");
-    expect(dialog.querySelector('input[type="password"]')).toBeNull();
-    await act(async () => [...document.querySelectorAll('[role="dialog"] button')].find((b) => /close|✕/i.test(b.textContent) || b.getAttribute("aria-label"))?.click());
-  });
-
-  it("MyDevices from a product's page: counts other apps' devices; signing out across apps asks to confirm it's them (EXA-1095)", async () => {
+  it("MyDevices from a product's page: counts other apps' devices; signing out across apps just runs (EXA-1384)", async () => {
     const list = {
       devices: [
         { id: "d1", name: "Office laptop", type: "computer", kind: "signin", shared: false, appId: "a1", appName: "Exa IPTV", place: "", lastActiveAt: "2026-11-25T10:00:00Z", current: true },
@@ -425,20 +358,13 @@ describe("screens render", () => {
     const tr = fakeTransport({ "/v1/me/devices?session=s-mine": list, "/v1/me/devices?app=a1&session=s-mine": list });
     tr.send = async (m, p, b) => {
       tr.calls.push([m, p, b]);
-      if (m === "DELETE" && p.startsWith("/v1/me/devices?") && !(b && b.password)) throw new ScreenError(403, "CONFIRM_NEEDED", "Confirm it's you to make this change.", { email: "a@b.test", password: true, code: false, passkey: false });
       return { count: 1 };
     };
     const el = await render(<QAuthScreens transport={tr}><MyDevices session="s-mine" /></QAuthScreens>);
     expect(el.textContent).toContain("You're also signed in on 3 devices of other apps.");
     await act(async () => button(el, "Sign out all TVs").click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog.textContent).toContain("Confirm it's you");
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => { const pw = [...dialog.querySelectorAll("input")].find((i) => i.type === "password"); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true })); });
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(tr.calls.filter((c) => c[0] === "DELETE").pop()[2]).toEqual({ password: "pw-1" });
+    expect(tr.calls.filter((c) => c[0] === "DELETE").pop()[2]).toEqual({});
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -816,11 +742,10 @@ describe("instant sign-out", () => {
 
 describe("resetting a person's second steps", () => {
   const path = "/v1/orgs/o1/members/u2/second-steps";
-  it("shows what they have, asks before, confirms it's you, and sends the passkeys choice", async () => {
+  it("shows what they have, asks before, and sends the passkeys choice with no proof", async () => {
     const tr = fakeTransport({ [path]: { authenticator: true, phone: false, passkeys: 2, recoveryCodes: 5 } });
     tr.send = async (m, p, b) => {
       tr.calls.push([m, p, b]);
-      if (p === path + "/reset" && !b?.password) throw new ScreenError(403, "CONFIRM_NEEDED", "x", { email: "boss@shop.test", password: true, code: false, passkey: false });
       return { removed: ["authenticator", "recoveryCodes", "passkeys"], sessionsEnded: true, notified: true };
     };
     const el = await render(<QAuthScreens transport={tr}><ResetSecondSteps path={path} name="Ann" /></QAuthScreens>);
@@ -833,13 +758,8 @@ describe("resetting a person's second steps", () => {
     await act(async () => dialog.querySelector('[role="checkbox"], input[type="checkbox"]').click());
     await act(async () => [...dialog.querySelectorAll("button")].filter((b) => b.textContent === "Reset second steps").pop().click());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    dialog = last();
-    expect(dialog.textContent).toContain("Confirm it's you to reset second steps");
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    await act(async () => { const pw = dialog.querySelector('input[type="password"]'); set.call(pw, "pw-1"); pw.dispatchEvent(new Event("input", { bubbles: true })); });
-    await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Continue").click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(tr.calls.filter((c) => c[1] === path + "/reset").pop()[2]).toEqual({ passkeys: true, password: "pw-1" });
+    expect([...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent.includes("Confirm it's you"))).toBe(false); // no proof is asked
+    expect(tr.calls.filter((c) => c[1] === path + "/reset").pop()[2]).toEqual({ passkeys: true });
     expect(el.textContent).toContain("Ann's second steps were reset");
     expect([...document.querySelectorAll('[role="dialog"]')].some((d) => /second steps/.test(d.textContent))).toBe(false);
   });

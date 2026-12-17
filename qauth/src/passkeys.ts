@@ -12,12 +12,10 @@
  *   3. POST /v1/me/passkeys/finish → qAuth checks the ceremony, the type,
  *      the challenge and your page's origin, the engine the attestation.
  *
- * The person's sign-in must be fresh by your app's `passkeyAddFreshness`
- * (the whole session by default) and have used a second factor or a
- * passkey. Otherwise qAuth answers STEP_NEEDED: createPasskey confirms with
- * one of the person's passkeys itself when it can (`step: "auto"`), else it
- * throws a {@link PasskeyStepNeeded} with the ways; ask the code and call
- * `verifyPasskeyStep`, then `createPasskey` again. Never a full new sign-in.
+ * qAuth no longer asks for a fresh sign-in or an inline step before adding a passkey (EXA-1384): `begin` goes on, so
+ * the STEP_NEEDED handling below (`step`, {@link PasskeyStepNeeded}, `verifyPasskeyStep`, `confirmWithPasskey`) is
+ * not reached against a current qAuth; it is kept for older deployments and your app can ask its own code
+ * (`codes.send` / `codes.check`) first.
  *
  * Browsers without Related Origin Requests (Firefox) can't use the
  * tenant's passkey home from your page: createPasskey then opens a small
@@ -47,7 +45,7 @@ export interface CreatedPasskey {
   rpId?: string;
 }
 
-/** The sign-in isn't fresh enough: confirm inline with one of `ways`, then try again. */
+/** @deprecated A current qAuth no longer answers STEP_NEEDED. The sign-in isn't fresh enough: confirm inline with one of `ways`, then try again. */
 export class PasskeyStepNeeded extends Error {
   constructor(readonly ways: string[], message: string) {
     super(message);

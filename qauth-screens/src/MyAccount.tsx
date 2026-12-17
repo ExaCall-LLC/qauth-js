@@ -128,7 +128,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
   const start = async () => {
     setMsg(null);
     try {
-      const got = await confirm((p) => api.send<{ uri: string; secret: string }>("POST", "/v1/me/authenticator", p ?? {}));
+      const got = await confirm((p) => api.send<{ uri: string; secret: string }>("POST", "/v1/me/authenticator", { ...(p ?? {}) }));
       if (got) setSetup(got);
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
@@ -150,7 +150,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Badge tone={on ? "success" : "neutral"}>{on ? t("account.authOn") : t("account.authOff")}</Badge>
         {on ? (
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", "/v1/me/authenticator", p ?? {})), reload)}>{t("common.remove")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/authenticator", {}), reload)}>{t("common.remove")}</Button>
         ) : !setup ? (
           <Button size="sm" onClick={start}>{t("account.authSetUp")}</Button>
         ) : null}
@@ -171,11 +171,10 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
 /** Every second-step way with the person's state; one of the ready ones is the preferred way sign-in opens on. */
 function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; reload: () => void }) {
   const { t, api } = useScreens();
-  const { confirm, dialog } = useConfirm();
   const [msg, setMsg] = useState<Msg>(null);
   const prefer = async (method: string) => {
     try {
-      await confirm((p) => api.send("PUT", "/v1/me/second-step/preferred", { method, ...(p ?? {}) }));
+      await api.send("PUT", "/v1/me/second-step/preferred", { method });
       setMsg({ tone: "success", text: t("account.wayPreferredSet", { way: t(`account.way.${method}` as MessageKey) }) });
       reload();
     } catch (e) {
@@ -185,7 +184,6 @@ function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; re
   return (
     <Section title={t("account.ways")} hint={t("account.waysHint")}>
       <Note msg={msg} />
-      {dialog}
       <div style={{ display: "grid", gap: 8 }}>
         {ways.map((w) => (
           <div key={w.method} style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
@@ -233,7 +231,7 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
       {phone ? (
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span dir="ltr">{phone}</span>
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", "/v1/me/phone", p ?? {})), reload)}>{t("common.remove")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/phone", {}), reload)}>{t("common.remove")}</Button>
         </div>
       ) : pending && !sentTo ? (
         <>
@@ -282,7 +280,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
   const add = async () => {
     setMsg(null);
     try {
-      const start = await confirm((p) => api.send<{ passkeyId: string; options: unknown }>("POST", "/v1/me/passkeys", p ?? {}), t("confirm.addPasskey"));
+      const start = await confirm((p) => api.send<{ passkeyId: string; options: unknown }>("POST", "/v1/me/passkeys", { ...(p ?? {}) }));
       if (start) await create(start);
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
@@ -322,7 +320,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
           <span>{k.name || t("account.passkeys")}</span>
           <span style={{ display: "inline-flex", gap: 4 }}>
             <Button size="sm" variant="ghost" onClick={() => (setRenaming(k), setName(k.name))}>{t("account.passkeyRename")}</Button>
-            <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, p ?? {})), reload)}>{t("common.remove")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, {}), reload)}>{t("common.remove")}</Button>
           </span>
         </div>
       ))}
@@ -344,7 +342,7 @@ function RecoverySection({ left, reload }: { left: number; reload: () => void })
   const make = async () => {
     setMsg(null);
     try {
-      const r = await confirm((p) => api.send<{ codes: string[] }>("POST", "/v1/me/recovery-codes", p ?? {}));
+      const r = await confirm((p) => api.send<{ codes: string[] }>("POST", "/v1/me/recovery-codes", { ...(p ?? {}) }));
       if (r) setCodes(r.codes), reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
@@ -369,7 +367,6 @@ function RecoverySection({ left, reload }: { left: number; reload: () => void })
 
 function SessionsSection() {
   const { t, api, locale } = useScreens();
-  const { confirm, dialog } = useConfirm();
   const list = useLoad<Session[]>("/v1/me/sessions");
   const [msg, setMsg] = useState<Msg>(null);
   // from your app qAuth lists only this app's own sessions, and counts the person's others (EXA-1095)
@@ -382,9 +379,8 @@ function SessionsSection() {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
-  // signing out everywhere asks to confirm it's them (CONFIRM_NEEDED), from your app
   const endAll = () =>
-    void run(msgSetter(setMsg), () => confirm((p) => api.send("DELETE", "/v1/me/sessions", p ?? {})), list.reload);
+    void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/sessions", {}), list.reload);
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : undefined);
   const cols: UiColumn<Session>[] = [
     { field: "device", header: t("account.device"), render: (r) => r.device || "—" },
@@ -393,7 +389,6 @@ function SessionsSection() {
   ];
   return (
     <Section title={t("account.sessions")} hint={t("account.endAllHint")}>
-      {dialog}
       <Note msg={msg} />
       <Table<Session> data={list.data ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       {others > 0 ? <Alert tone="info">{t("account.otherSessions", { n: others })}</Alert> : null}

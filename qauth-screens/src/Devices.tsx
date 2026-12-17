@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Switch, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { ScreenError } from "./transport.js";
-import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
+import { Note, Section, useLoad, type Msg } from "./shared.js";
 
 type DeviceType = "tv" | "phone" | "computer" | "other";
 
@@ -74,7 +74,6 @@ function devices(t: (k: never, p?: Record<string, string | number>) => string, l
  */
 export function MyDevices({ app, session }: { app?: string; session?: string }) {
   const { t, api, locale } = useScreens();
-  const { confirm, dialog } = useConfirm();
   const [appId, setAppId] = useState(app ?? "");
   const q = new URLSearchParams();
   if (appId) q.set("app", appId);
@@ -148,7 +147,6 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
           </Badge>
         ))}
       </div>
-      {dialog}
       {data?.otherDevices ? <Alert tone="info">{t("devices.otherDevices", { n: data.otherDevices })}</Alert> : null}
       <Table<Device> data={data?.devices ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -157,7 +155,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
             variant="ghost"
             onClick={() =>
               // your own device stays when the session is known; "all TVs" otherwise means all of them
-              run(() => confirm((p) => api.send("DELETE", `/v1/me/devices?type=tv&${session ? `session=${encodeURIComponent(session)}` : "includeCurrent=true"}`, p ?? {})))
+              run(() => api.send("DELETE", `/v1/me/devices?type=tv&${session ? `session=${encodeURIComponent(session)}` : "includeCurrent=true"}`, {}))
             }
           >
             {t("devices.signOutTvs")}
@@ -168,8 +166,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
             variant="ghost"
             onClick={() =>
               run(async () => {
-                // across apps: from your app the person confirms it's them (CONFIRM_NEEDED)
-                const r = await confirm((p) => api.send<{ count: number }>("DELETE", `/v1/me/devices${session ? `?session=${encodeURIComponent(session)}` : ""}`, p ?? {}));
+                const r = await api.send<{ count: number }>("DELETE", `/v1/me/devices${session ? `?session=${encodeURIComponent(session)}` : ""}`, {});
                 if (r) setMsg({ tone: "success", text: t("devices.signedOutOthers", { n: r.count }) });
               })
             }

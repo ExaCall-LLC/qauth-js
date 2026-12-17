@@ -1,7 +1,7 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
-import { Section, useConfirm, useLoad } from "./shared.js";
+import { Section, useLoad } from "./shared.js";
 import { adoptBodyKey, canCreate, canRevokeHere, daysToPause, defaultEnd, endBody, expiryChoices, itemsOf, keyState, pickSections, powerNames, tickEnabled, type KeyEnd, type KeyOptionsLike, type PickSection } from "./orgKeysRules.js";
 import { EditKeyDialog, SwitchKeyDialog, useWords } from "./KeyEdit.js";
 import { canEdit, switchAction } from "./keyEditRules.js";
@@ -78,13 +78,12 @@ export function OrgOrphanedKeys({ orgId }: { orgId: string }) {
   const base = `/v1/orgs/${encodeURIComponent(orgId)}/orphaned-keys`;
   const list = useLoad<Orphan[]>(base);
   const known = useLoad<PowerName[]>(`/v1/orgs/${encodeURIComponent(orgId)}/org-permissions`);
-  const { confirm, dialog } = useConfirm();
   const [done, setDone] = useState("");
   const rows = list.data ?? [];
   const notOwner = list.status === 403; // the server answers 403 to anyone who is not an Owner of the organization
   const run = async (path: string, ok: string) => {
     setDone("");
-    const r = await confirm(() => api.send("POST", `${base}/${path}`, {}));
+    const r = await api.send("POST", `${base}/${path}`, {});
     if (r !== undefined) {
       setDone(ok);
       list.reload();
@@ -158,7 +157,6 @@ export function OrgOrphanedKeys({ orgId }: { orgId: string }) {
       {done ? <Alert tone="success">{done}</Alert> : null}
       {!list.loading && !list.error && !rows.length ? <EmptyState title={t("okeys.orphan.none")} /> : null}
       {rows.length ? <Table<Orphan> data={rows} columns={cols} getRowId={(r) => r.id} loading={list.loading} /> : null}
-      {dialog}
     </Section>
   );
 }
@@ -190,7 +188,7 @@ interface MintedKey {
  * section per API and per permission group; the organization's own qAuth
  * permissions as their own section, limited to what the person holds; and the
  * longest end (or "never"). A key made here is limited like every key made from
- * an app: its own APIs only, one proof (a recent sign-in or "confirm it's you").
+ * an app: its own APIs only (qAuth asks no proof; your app decides when to ask a code).
  * appIds: the APIs' app ids this screen is for (appId, the one-app form, still works).
  */
 export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: string; appIds?: string[] }) {
@@ -199,7 +197,6 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
   const ids = [...new Set([...(appIds ?? []), ...(appId ? [appId] : [])])];
   const keys = useLoad<OrgKey[]>(`${base}/api-keys`);
   const known = useLoad<PowerName[]>(`${base}/org-permissions`);
-  const { confirm, dialog } = useConfirm();
   const options = useLoad<KeyOptionsLike>(`${base}/key-options${ids.length ? `?apps=${ids.map(encodeURIComponent).join(",")}` : ""}`);
   const opts = options.data;
   const apiSections = pickSections({ permissions: opts?.permissions ?? [], powers: [] }, ids);
@@ -251,7 +248,7 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
               body={t("okeys.revokeBody")}
               confirmLabel={t("okeys.revoke")}
               onConfirm={async () => {
-                const out = await confirm(() => api.send("DELETE", `${base}/api-keys/${encodeURIComponent(r.id)}`));
+                const out = await api.send("DELETE", `${base}/api-keys/${encodeURIComponent(r.id)}`);
                 if (out !== undefined) keys.reload();
               }}
             />
@@ -281,12 +278,11 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
         <SwitchKeyDialog
           k={switching}
           disable={switchAction(switching) === "disable"}
-          act={() => confirm((p) => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, p ?? {}))}
+          act={() => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
           onClose={() => setSwitching(null)}
           onDone={() => keys.reload()}
         />
       ) : null}
-      {dialog}
     </Section>
   );
 }
@@ -331,7 +327,6 @@ function PermissionList({ sections, value, onChange, kind = "permission" }: { se
 function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: string[]; options: KeyOptionsLike | undefined; loadError: string | null; onDone: () => void }) {
   const { t, api } = useScreens();
   const words = useWords();
-  const { confirm, dialog } = useConfirm();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [perms, setPerms] = useState<string[]>([]);
@@ -349,7 +344,7 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
     setErr(null);
     setBusy(true);
     try {
-      const out = await confirm((p) => api.send<MintedKey>("POST", `${base}/api-keys`, { name: name.trim(), permissions: perms, ...(powers.length ? { powers } : {}), ...endBody(end), ...(p ?? {}) }), t("okeys.new"));
+      const out = await api.send<MintedKey>("POST", `${base}/api-keys`, { name: name.trim(), permissions: perms, ...(powers.length ? { powers } : {}), ...endBody(end) });
       if (out) {
         setSecret(out.secret);
         onDone();
@@ -396,7 +391,6 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
           </div>
         )}
       </Dialog>
-      {dialog}
     </>
   );
 }

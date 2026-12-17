@@ -216,8 +216,9 @@ export type RecErrKey =
   | "rec.err.RECORD_TYPE_UNKNOWN" | "rec.err.RECORD_LIMIT" | "rec.err.CONDITIONS_DISABLED" | "rec.err.forbidden" | "rec.err.signedOut" | "rec.err.other";
 
 /** The words for a refused call as a message key, from its status and code ("" = show the server's own sentence). */
-export function recErrorKey(status: number | undefined, code: string | undefined): RecErrKey | "fresh.body" | "" {
-  if (code === "FRESH_SIGN_IN_REQUIRED") return "fresh.body";
+export function recErrorKey(status: number | undefined, code: string | undefined): RecErrKey | "ended.body" | "needsClient.body" | "" {
+  if (code === "SESSION_ENDED") return "ended.body";
+  if (code === "TOKEN_NEEDS_CLIENT") return "needsClient.body";
   switch (code) {
     case "ESCALATION": case "SUBJECT_NOT_MEMBER": case "ROLE_NOT_ALLOWED_ON_TYPE": case "RECORD_NOT_FOUND": case "CONDITION_INVALID": case "RECORD_TYPE_UNKNOWN": case "RECORD_LIMIT": case "CONDITIONS_DISABLED":
       return `rec.err.${code}`;
@@ -229,7 +230,7 @@ export function recErrorKey(status: number | undefined, code: string | undefined
 
 /** A refusal that means "you may not change this here" (not ESCALATION, which is about one role): the screen then turns read-only. */
 export function isForbidden(status: number | undefined, code: string | undefined): boolean {
-  return status === 403 && code !== "ESCALATION" && code !== "FRESH_SIGN_IN_REQUIRED";
+  return status === 403 && code !== "ESCALATION" && code !== "TOKEN_NEEDS_CLIENT";
 }
 
 // ---- what the caller may give (meta.giving of the access list) -----------

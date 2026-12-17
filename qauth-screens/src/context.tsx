@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button, Dialog } from "@isdlc.ai/ui";
 import { createTransport, ScreenError, type Transport } from "./transport.js";
 import { translator, type Locale, type MessageKey, type T } from "./i18n.js";
 
@@ -19,10 +20,9 @@ export interface QAuthScreensProps {
   /** For tests or custom transports. */
   transport?: Transport;
   /**
-   * Sends the person to sign in again (your app's sign-in). Changes to how
-   * they sign in (password, authenticator app, phone, passkeys, recovery
-   * codes, personal tokens) need a recent sign-in when made from your app
-   * (403 FRESH_SIGN_IN_REQUIRED): the screens then offer this.
+   * Sends the person to sign in again (your app's sign-in). When a call
+   * answers 401 SESSION_ENDED (the token's sign-in is over) the screens say
+   * so and offer this. qAuth asks for no new sign-in before a change.
    */
   onSignInAgain?: () => void;
   children: ReactNode;
@@ -34,13 +34,20 @@ export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, tra
   const signIn = useRef(onSignInAgain);
   signIn.current = onSignInAgain;
   const hasSignIn = !!onSignInAgain;
+  const [ended, setEnded] = useState(false);
   const value = useMemo(() => {
     const t = translator(locale, messages);
-    return { api: plainFresh(transport ?? createTransport(basePath), t), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
+    return { api: plainAnswers(transport ?? createTransport(basePath), t, () => setEnded(true)), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
   }, [basePath, locale, messages, transport, hasSignIn]);
   return (
     <C.Provider value={value}>
-      <div dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>{children}</div>
+      <div dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
+        {children}
+        <Dialog open={ended} onOpenChange={(o) => { if (!o) setEnded(false); }} title={value.t("ended.title")}
+          footer={value.onSignInAgain ? <Button variant="primary" onClick={() => { setEnded(false); value.onSignInAgain?.(); }}>{value.t("ended.signIn")}</Button> : null}>
+          <p style={{ margin: 0 }}>{value.t("ended.body")}</p>
+        </Dialog>
+      </div>
     </C.Provider>
   );
 }
@@ -52,13 +59,18 @@ export function useScreens(): Ctx {
 }
 
 /**
- * FRESH_SIGN_IN_REQUIRED (a change to how the person signs in, from your
- * app without a recent sign-in) says so in the screens' own words, on
- * every screen.
+ * qAuth's two plain answers, said in the screens' own words on every screen:
+ * 401 SESSION_ENDED (the token's sign-in is over: `onEnded` opens the "sign in
+ * again" offer) and 403 TOKEN_NEEDS_CLIENT (a security change with a token
+ * that names no client). qAuth asks for nothing else before an action.
  */
-function plainFresh(api: Transport, t: T): Transport {
+export function plainAnswers(api: Transport, t: T, onEnded: () => void): Transport {
   const plain = (e: unknown): never => {
-    if (e instanceof ScreenError && e.code === "FRESH_SIGN_IN_REQUIRED") throw new ScreenError(e.status, e.code, t("fresh.body"), e.data);
+    if (e instanceof ScreenError && e.code === "SESSION_ENDED") {
+      onEnded();
+      throw new ScreenError(e.status, e.code, t("ended.body"), e.data);
+    }
+    if (e instanceof ScreenError && e.code === "TOKEN_NEEDS_CLIENT") throw new ScreenError(e.status, e.code, t("needsClient.body"), e.data);
     throw e;
   };
   return {
