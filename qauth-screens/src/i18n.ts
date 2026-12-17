@@ -3,6 +3,7 @@ import { keysAr, keysEn } from "./i18nKeys.js";
 import { keyEditAr, keyEditEn } from "./i18nEdit.js";
 import { appPeopleAr, appPeopleEn } from "./i18nApp.js";
 import { recordAr, recordEn } from "./i18nRecords.js";
+import { codeStepAr, codeStepEn } from "./i18nCode.js";
 
 const en = {
   "devices.title": "Devices", "devices.hint": "Everywhere you're signed in. Sign out of any device you don't recognise.",
@@ -124,6 +125,7 @@ const en = {
   "activity.ev.tokenOn": "Personal access token created", "activity.ev.tokenOff": "Personal access token revoked",
   ...keysEn, // organization keys (i18nKeys.ts)
   ...handoverEn, // admin handover (i18nHandover.ts)
+  ...codeStepEn, // the code window (i18nCode.ts)
   ...keyEditEn, // edit and switch off keys and tokens (i18nEdit.ts)
   ...recordEn, // RecordAccess (i18nRecords.ts)
   ...appPeopleEn, // OrgMembers inside an app (i18nApp.ts)
@@ -438,6 +440,7 @@ const ar: Partial<Record<Key, string>> = {
   "activity.ev.tokenOn": "إنشاء رمز وصول شخصي", "activity.ev.tokenOff": "إلغاء رمز وصول شخصي",
   ...keysAr,
   ...handoverAr,
+  ...codeStepAr,
   ...keyEditAr,
   ...recordAr,
   ...appPeopleAr,

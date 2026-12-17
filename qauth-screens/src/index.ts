@@ -8,6 +8,8 @@ export { OrgOrphanedKeys, OrgApiKeys } from "./OrgKeys.js";
 export { RecordAccess, conditionLabels, type RecordAccessProps } from "./RecordAccess.js";
 export { OrgIdLine, OrgAskToParent, OrgWaitingChanges, OrgAppAccess, OrgLevels, OrgUndoLinks, useOrgModel } from "./OrgModel.js";
 export { ConfirmAction, type ConfirmActionProps } from "./ConfirmAction.js";
+export { CodeStep, type CodeStepProps, type CodeAttempt, type CodeResult } from "./CodeStep.js";
+export { CodeDialog, type CodeDialogProps } from "./CodeDialog.js";
 export { IdleWarning, type IdleWarningProps } from "./IdleWarning.js";
 export { createTransport, ScreenError, type Transport } from "./transport.js";
 export { translator, type Locale, type MessageKey } from "./i18n.js";

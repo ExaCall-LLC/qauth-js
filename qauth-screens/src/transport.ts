@@ -8,12 +8,15 @@ export class ScreenError extends Error {
   readonly code: string;
   /** What came with the refusal (e.g. the sessions to choose from at a SESSION_LIMIT). */
   readonly data?: unknown;
-  constructor(status: number, code: string, message: string, data?: unknown) {
+  /** Seconds to wait before asking again (qAuth's Retry-After on a 429), when it said. */
+  readonly retryAfter?: number;
+  constructor(status: number, code: string, message: string, data?: unknown, retryAfter?: number) {
     super(message);
     this.name = "ScreenError";
     this.status = status;
     this.code = code;
     this.data = data;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -44,7 +47,8 @@ export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) =>
       throw new ScreenError(res.status, "BAD_RESPONSE", `HTTP ${res.status}`);
     }
     if (!res.ok || env.success === false) {
-      throw new ScreenError(res.status, env.error?.code ?? "ERROR", env.error?.message ?? `HTTP ${res.status}`, env.data ?? undefined);
+      const wait = Number(res.headers?.get?.("retry-after"));
+      throw new ScreenError(res.status, env.error?.code ?? "ERROR", env.error?.message ?? `HTTP ${res.status}`, env.data ?? undefined, Number.isFinite(wait) && wait > 0 ? wait : undefined);
     }
     return { data: env.data as T, meta: env.meta };
   }

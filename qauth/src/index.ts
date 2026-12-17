@@ -1623,6 +1623,32 @@ export class PersonClient {
   };
 
   /**
+   * One-time codes for the actions YOUR app chooses to confirm (EXA-1384). Your app decides when an action needs a
+   * code and enforces the answer; qAuth never asks for one by itself. Call these from your backend with the person's
+   * own access token (a JWT that names your app's client): `send` mails (or texts) a code to that person only, never
+   * to an address you name; `check` says whether what they typed is right, and spends the code. A code is bound to
+   * the person, your app and the `purpose`; it works once, for 5 minutes, with 5 wrong tries.
+   *
+   * Check on your backend, in the same request that does the action, and name the purpose yourself (never take it
+   * from the browser): a `{ valid: true }` that only the browser saw proves nothing to your backend.
+   */
+  readonly codes = {
+    /**
+     * Sends the code. `purpose` (required, 1 to 64 characters on one line) is shown to the person and in the activity
+     * log: write it for them ("Transfer 500 SAR"). Throws QAuthError: 429 `RATE_LIMITED` with `retryAfter` (seconds),
+     * 422 with `isNoWayToSendCode(error)` when the person has no verified email or confirmed phone for `via`.
+     */
+    send: (o: SendCodeOptions): Promise<SentCode> => this.t.call("POST", "/v1/codes", o),
+    /**
+     * Checks what the person typed, for the code `id` that `send` answered and the same `purpose` (required). Answers
+     * `{ valid: true }` once (the code is spent), or `{ valid: false, reason }`: `wrong` (with `triesLeft`),
+     * `too_many_tries`, `expired`, `used` or `not_found`. A check that comes too soon after the last one throws 429
+     * `RATE_LIMITED` with `retryAfter` and costs no try.
+     */
+    check: (o: CheckCodeOptions): Promise<CodeCheck> => this.t.call("POST", "/v1/codes/check", o),
+  };
+
+  /**
    * My account. Every change to second steps (setting up or removing the
    * authenticator app or a phone, removing a passkey, new recovery codes)
    * needs the person to confirm it's them (Proof); never a set-up first.
@@ -1986,6 +2012,51 @@ export interface VerificationCheck {
   /** The answer: approved, wrong_code (see triesLeft), expired or too_many_tries. */
   verdict: VerificationVerdict;
   triesLeft: number;
+}
+
+/** Where a one-time code for an action goes: the person's verified email (default) or confirmed phone. */
+export type CodeVia = "email" | "phone";
+
+/** Asks for a one-time code for an action your app chose to confirm. */
+export interface SendCodeOptions {
+  /** What the code is for, 1 to 64 characters on one line. The person sees it, so write it for them. Required. */
+  purpose: string;
+  /** `email` (default) or `phone` (only a number the person has confirmed). */
+  via?: CodeVia;
+  /** The message's language, `en` or `ar`; left out, qAuth reads Accept-Language, else the message carries both. */
+  lang?: "en" | "ar";
+}
+
+/** Where the code went (masked). The code itself is never in the answer. */
+export interface SentCode {
+  /** Send it back with the code to check it. */
+  id: string;
+  via: CodeVia;
+  /** The destination, masked (`a•••@example.com`). */
+  to: string;
+  purpose: string;
+  expiresAt: string;
+}
+
+/** Checks the code the person typed. */
+export interface CheckCodeOptions {
+  /** The id `codes.send` answered. */
+  id: string;
+  /** What the person typed. */
+  code: string;
+  /** The purpose your backend is about to act on (required): the code must be for exactly this. Never take it from the browser. */
+  purpose: string;
+}
+
+/** Why a code did not pass. `not_found`: no such code for this person, app and purpose (they are never told apart). */
+export type CodeReason = "wrong" | "too_many_tries" | "expired" | "used" | "not_found";
+
+/** The answer to a check: `valid` (the code is spent) or why not. `triesLeft` comes with `wrong`. */
+export type CodeCheck = { valid: true } | { valid: false; reason: CodeReason; triesLeft?: number };
+
+/** True when `error` is qAuth saying the person has no way to get the code (no verified email, no confirmed phone, no sender): offer another way or another check. */
+export function isNoWayToSendCode(error: unknown): boolean {
+  return error instanceof QAuthError && error.status === 422 && (error.data as { reason?: string } | undefined)?.reason === "no_way";
 }
 
 /** How a code is sent. */

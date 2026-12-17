@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { QAuthScreens, MyAccount, MyTokens, MyDevices, DeviceApproval, OrgMembers, OrgRoles, OrgCompanySignIn, OrgSubOrgs, OrgBranding, ConfirmAction, IdleWarning, ResetSecondSteps, createTransport, ScreenError } from "../dist/index.js";
+import { QAuthScreens, MyAccount, MyTokens, MyDevices, DeviceApproval, OrgMembers, OrgRoles, OrgCompanySignIn, OrgSubOrgs, OrgBranding, ConfirmAction, CodeStep, IdleWarning, ResetSecondSteps, createTransport, ScreenError } from "../dist/index.js";
 import { qauthProxy } from "@isdlc.ai/qauth";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -667,6 +667,25 @@ describe("through the proxy to the real server", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
     expect(el.textContent).toContain("We sent a code to +966");
     expect(el.textContent).not.toContain("+966512345678");
+  });
+
+  it("the code window reaches qAuth's real /v1/codes through the proxy, which never lets the browser check a code (EXA-1384)", async () => {
+    const proxy = qauthProxy({ baseUrl: seed.baseUrl, mount: "/qauth", accessToken: () => "shop-member-token" });
+    const api = createTransport("/qauth", (url, init) => proxy(new Request("https://product.example" + url, init)));
+    // this server's test tokens name no client, and qAuth gives a code only to an app's own token: its own refusal, on the real route
+    const sent = await api.send("POST", "/v1/codes", { purpose: "Transfer 500 SAR" }).catch((e) => e);
+    expect(sent).toBeInstanceOf(ScreenError);
+    expect([sent.status, sent.code]).toEqual([403, "FORBIDDEN"]);
+    const checked = await api.send("POST", "/v1/codes/check", { id: "cod_x", code: "123456", purpose: "Transfer 500 SAR" }).catch((e) => e);
+    expect(checked.status).toBe(404); // the proxy: checking is the app's backend's call
+    const el = await render(
+      <QAuthScreens transport={api}>
+        <CodeStep purpose="Transfer 500 SAR" onCode={async () => ({ valid: true })} onConfirmed={() => {}} />
+      </QAuthScreens>,
+    );
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    expect(el.textContent).toContain("The code could not be sent.");
+    expect(el.textContent).not.toContain("access token"); // qAuth's own English is never shown
   });
 });
 

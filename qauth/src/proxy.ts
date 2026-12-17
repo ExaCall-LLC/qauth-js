@@ -10,12 +10,14 @@
  *     accessToken: async (req) => (await getSession(req))?.accessToken ?? null });
  *   export const GET = proxy, POST = proxy, PUT = proxy, PATCH = proxy, DELETE = proxy;
  *
- * Rules: only qAuth's /v1/me/* and /v1/orgs/* paths, and starting,
+ * Rules: only qAuth's /v1/me/* and /v1/orgs/* paths, starting,
  * resending and checking an action verification (never consuming one: that
- * is your backend's own call); no "..", no encoded
+ * is your backend's own call), and sending a one-time code for an action
+ * (POST /v1/codes; never checking one: your backend checks it, in the same
+ * request that does the action, and names the purpose itself); no "..", no encoded
  * slashes or dots; a request that changes something must carry the header
  * "x-qauth-request: 1" (a cross-site form cannot add it: CSRF protection);
- * only JSON goes through, no cookies either way. One exception: a session's
+ * only JSON goes through (and a 429's Retry-After), no cookies either way. One exception: a session's
  * stream (GET /v1/me/sessions/{sid}/events, instant sign-out) is passed
  * through as it comes (text/event-stream, never buffered), and ends when the
  * browser goes. Your host must not buffer it either (on Next.js, Node
@@ -33,7 +35,7 @@ export interface ProxyOptions {
   fetch?: typeof fetch;
 }
 
-const allowed = /^\/v1\/(me|orgs)(\/[A-Za-z0-9._~-]+)*\/?$|^\/v1\/verifications(\/[A-Za-z0-9_-]+\/(resend|check))?\/?$/;
+const allowed = /^\/v1\/(me|orgs)(\/[A-Za-z0-9._~-]+)*\/?$|^\/v1\/verifications(\/[A-Za-z0-9_-]+\/(resend|check))?\/?$|^\/v1\/codes\/?$/;
 
 function json(status: number, code: string, message: string): Response {
   return new Response(JSON.stringify({ success: false, status, message: code, error: { code, message } }), {
@@ -76,6 +78,8 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
       });
     }
     const out = new Headers({ "content-type": res.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
+    const wait = res.headers.get("retry-after");
+    if (wait && /^\d+$/.test(wait.trim())) out.set("retry-after", wait.trim()); // a 429's wait, so the screens can count it down
     return new Response(await res.text(), { status: res.status, headers: out });
   };
 }

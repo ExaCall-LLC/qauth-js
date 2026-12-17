@@ -376,6 +376,21 @@ await qauth.as(token).verifications.consume(v.requestId, {
 
 The code always goes to the account's own verified phone or email; you can't choose the destination. Whether an action needs a new code each time is your app's choice.
 
+### One-time codes for the actions your app chooses (`codes`)
+
+Your app decides which actions need a code; qAuth never asks for one by itself. With the person's own access token (a JWT that names your app's client), your backend sends them a code (their verified email, or `via: "phone"` for a confirmed phone) and checks what they typed. A code is bound to the person, your app and the `purpose`; it works once, for 5 minutes, with 5 wrong tries. Both calls are in the Go SDK too (`Codes.Send`, `Codes.Check`).
+
+```ts
+const purpose = "Transfer 500 SAR"; // built from the facts of the action on your backend, never taken from the browser
+const sent = await qauth.as(token).codes.send({ purpose });             // { id, via, to (masked), purpose, expiresAt }
+// ...the person types the code (the screens' <CodeDialog> does it); in the request that does the action:
+const answer = await qauth.as(token).codes.check({ id: sent.id, code, purpose }); // purpose is required
+if (answer.valid) { /* do the action, once */ }
+else { /* answer.reason: "wrong" (answer.triesLeft), "too_many_tries", "expired", "used", "not_found" */ }
+```
+
+A send or a check that comes too soon throws `QAuthError` 429 `RATE_LIMITED` with `retryAfter` (seconds). A person with no verified email (or confirmed phone) is a 422: `isNoWayToSendCode(error)`. Check on your backend, in the same request that does the action: the code is spent by its check, so a "valid" that only the browser saw proves nothing. See [docs/codes.md](../../docs/codes.md) (at `/docs/codes`).
+
 ## Step-up (confirm it's them before a sensitive action)
 
 Switch on **Step-up** for the app (Console › app › Sign-in). Then, before a
@@ -514,6 +529,7 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.59.0** (2026-12-17): one-time codes for the actions your app chooses to confirm (qAuth EXA-1384). `qauth.as(token).codes.send({ purpose, via?, lang? })` sends the signed-in person a code (verified email by default, `via: "phone"` for a confirmed phone) and answers `{ id, via, to, purpose, expiresAt }`; `codes.check({ id, code, purpose })` answers `{ valid: true }` (the code is spent) or `{ valid: false, reason, triesLeft? }` (`wrong`, `too_many_tries`, `expired`, `used`, `not_found`). New types `SendCodeOptions`, `SentCode`, `CheckCodeOptions`, `CodeCheck`, `CodeReason`, `CodeVia` and `isNoWayToSendCode(error)` (a 422 for a person with no way to get the code). `purpose` is required on both calls. `qauthProxy` passes `POST /v1/codes` (never the check: your backend checks) and a 429's `Retry-After`, for the screens' `<CodeStep>`. Additions only.
 - **0.58.0** (2026-12-16): who owns an account, and a level's Admin by level (qAuth EXA-1422). `Member.managedByOrgId` is the id of the organization that owns a managed account (`managedBy` is its name): show "Managed by X" only in other organizations. `MemberRole` and `MyOrgRole` gain `levelName` (and `MemberRole.levelId`): a level's built-in admin is now named just "Admin", so group by level when an app has more than one. Additions only.
 - **0.57.0** (2026-12-15): an IP allow-list for an organization's API keys (qAuth EXA-1293). `validateKey(key, { clientIp })`: the address of the caller who presented the key, as your own trusted proxy saw it (never a header the caller can set); it is sent as `X-QAuth-Client-IP` and read only for a key with an address list (`key.addressLimited` is then true). A key used from an address it does not allow, or with none, makes `validateKey` throw a `QAuthError` (status 401) with code `KeyAddressErrorCode.NotAllowed` (`IP_NOT_ALLOWED`) or `KeyAddressErrorCode.Required` (`IP_REQUIRED`: no usable address was sent, your own fault; `IP_NOT_ALLOWED` means the customer used the key from another place); never kept in the cache, not a wrong-key attempt: don't count it as one. The key cache keeps one answer per key for a key without a list, and one per key and address for one with a list. Nothing changes for code that passes no `clientIp` and for keys without a list. Needs the qAuth with address lists; against an older one the header is ignored.
 - **0.56.0** (2026-12-15): a deactivated person is allowed nothing (qAuth EXA-1260). `RecordAccessRow.deactivated` is true on the rows of a deactivated person (the role stays given and counts for nothing until they are reactivated). Checks, lookups and `can()` for a deactivated person answer not allowed from qAuth, with no `error`. Additions only.

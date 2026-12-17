@@ -40,6 +40,17 @@ their account and their organization without ever seeing qAuth:
   you the request id; your backend then consumes it with the same values before acting
   (`qauth.as(token).verifications.consume(...)` in `@isdlc.ai/qauth`).
 
+- `<CodeDialog open purpose onCode onConfirmed onClose />`: the normal one-time-code pop-up (opens over the
+  page, traps focus, closes on success, Cancel and Esc), and `<CodeStep purpose onCode onConfirmed />` (the
+  same as a card in the page): "Confirm with a code" around any action your app chose
+  to confirm (your own setting decides; the window never does). It sends a one-time code to the
+  signed-in person through your `qauthProxy` (needs `@isdlc.ai/qauth` 0.59.0), takes it typed or pasted
+  (Arabic digits too), offers Send again after a wait, and says what went wrong (wrong code with the
+  tries left, expired, too many tries, too soon, no way to reach the person). `onCode({ id, code,
+  purpose })` is your call to YOUR backend, which checks with `qauth.as(token).codes.check(...)` and does
+  the action in the same request, then answers qAuth's check answer; `onConfirmed()` follows a valid one.
+  The browser never checks (a check spends the code, so only your backend can know it was right).
+
 English and Arabic (right-to-left). Built on `@isdlc.ai/ui`.
 
 ## Install
@@ -87,6 +98,15 @@ import "@isdlc.ai/ui/styles.css"; // with your @isdlc.ai/tokens theme
   summary="500 SAR to Hesham" onVerified={(id) => submitTransfer({ verification: id })} />
 ```
 
+Confirm any action your app chose with a code (see [docs/codes.md](../../docs/codes.md)): the window sends the
+code and takes it; your backend checks it and does the action, in one request:
+
+```tsx
+<CodeDialog open={asking} purpose="Transfer 500 SAR to Hesham" summary="500 SAR to Hesham"
+  onCode={({ id, code }) => postTransfer({ codeId: id, code })} // your backend checks and acts; answers qAuth's check answer
+  onConfirmed={() => setDone(true)} onClose={() => setAsking(false)} />
+```
+
 Idle sign-out: put `<IdleWarning>` once in your signed-in layout. It counts the person's
 activity (across every tab of the session), reports it to qAuth at most once a minute, and
 warns with a countdown before the session ends ("Stay signed in" keeps it). qAuth ends the
@@ -109,6 +129,7 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.29.0** (2026-12-17): `<CodeDialog>`, the normal one-time-code pop-up (opens over the page, focus trap, closes on success, Cancel and Esc), and `<CodeStep>`, the same as a card (qAuth EXA-1384): "Confirm with a code" around any action your app chose. **The peer dependency `@isdlc.ai/qauth` is now `>=0.59.0`: taking this version means upgrading the TypeScript SDK to 0.59.0 or later in the same step** (an app on an older SDK stays on screens 0.28.x). Sends a one-time code to the signed-in person through your `qauthProxy` (needs `@isdlc.ai/qauth` 0.59.0, which passes `POST /v1/codes` and a 429's `Retry-After`), takes it typed or pasted (Arabic digits too), Send again after a wait, wrong code with the tries left, expired, too many tries, too soon, and no way to reach the person. It never decides whether a code is needed and never checks a code itself: `onCode({ id, code, purpose })` is your call to your backend, `onConfirmed()` follows a valid answer. English and Arabic, right to left. `ScreenError.retryAfter`. Additive.
 - **0.28.0** (2026-12-15): every value people must copy has a Copy button that says "Copied" to screen readers too (EXA-1312): `<OrgIdLine>` and the custom sign-in domain's hostname and CNAME target in `<OrgBranding>`. Additions only.
 - **0.27.0** (2026-12-15): `<OrgApiKeys>` handles several APIs in one screen and drops the "guardian" limits (qAuth EXA-1176). New `appIds` (the apps whose APIs it is for; `appId` still works): one key list, one picker with a section per API and per permission group. A key may also carry the organization's own qAuth permissions (a section "Organization (qAuth)"), only what the person holds (anything else is shown greyed). The end choices come from the server: up to the API's limit (365 days by default; the strictest of the APIs), and **Never** when the server allows it; Edit offers "Never ends" the same way. English and Arabic. Needs qAuth with `GET /v1/orgs/{id}/key-options` (reads what to offer, instead of `GET /v1/orgs/{id}/apps/{app}/permissions`).
 - **0.26.0** (2026-12-14): second-step ways in `<MyAccount>` (qAuth EXA-1160). A "Ways to confirm it's you" section lists text message, WhatsApp, phone call, email, authenticator app and recovery codes with the person's state, marks the preferred way and lets them make another one preferred (`PUT /v1/me/second-step/preferred`; asks "confirm it's you" in place, never a forced sign-in); the phone section shows a number an admin or an app set as "not confirmed yet" and, where the apps don't let people set their own number, says so instead of the add form. English and Arabic. Needs the qAuth with these routes; older ones simply show no ways section. Additive.
