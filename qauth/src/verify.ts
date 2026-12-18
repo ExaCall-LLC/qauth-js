@@ -29,6 +29,7 @@ import {
   type JWTVerifyGetKey,
 } from "jose";
 import { QAuthError, TokenErrorCode } from "./errors.js";
+import type { KeyCheck } from "./index.js";
 
 /** The public-key algorithms a token may use. */
 const ASYMMETRIC = new Set(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519"]);
@@ -38,6 +39,19 @@ const ACCESS_TYPES = new Set(["jwt", "at+jwt", "application/at+jwt"]);
 const ID_TOKEN_CLAIMS = ["azp", "at_hash", "nonce", "auth_time", "sid", "amr"];
 /** When the issuer's discovery names no algorithms. */
 const DEFAULT_ALGS = ["RS256", "ES256", "EdDSA"];
+
+/** How an MCP server checks its organizations' keys: through a client (`QAuth`) and the id of the MCP server app in qAuth. */
+export interface AcceptKeys {
+  client: { validateKey(apiKey: string, opts?: { app?: string; clientIp?: string }): Promise<KeyCheck> };
+  /** The MCP server app's id: a key made for another server is refused. */
+  app: string;
+}
+
+/** Narrows one `verify` call. */
+export interface VerifyOptions {
+  /** The caller's address as YOUR OWN trusted proxy saw it: an MCP key with an address list is refused unless it is on the list. */
+  clientIp?: string;
+}
 
 export interface VerifierOptions {
   /** Accepted issuers (`iss`), exactly as the tokens carry them, e.g. https://acme.qapps.dev */
@@ -54,6 +68,14 @@ export interface VerifierOptions {
    * (`audience` is required with this option, and `issuers` must be exactly one: your tenant's issuer). Every other token is checked as before.
    */
   acceptAgents?: boolean;
+  /**
+   * Also accept an organization's MCP keys (`qmk_…`) for this MCP server (use it with `acceptAgents`). A key is checked
+   * with qAuth (`POST /auth/validate`, through `client.validateKey`) and is valid only for the server named in `app`
+   * (the MCP server app's id). The identity has `kind: "key"`, the key's organization (`org`), its permissions cut to the
+   * server's list (`permissions`), the server's id (`mcp`) and `subject` "key:<id>". A kept answer (the client's `keyCacheSeconds`) holds a revoked key for its time: leave it at 0 (the default) at an MCP server, or keep it to a few seconds. Pass the caller's address in
+   * `verify(token, { clientIp })` when a key may carry an address list.
+   */
+  acceptKeys?: AcceptKeys;
   /** Leeway for exp/nbf/iat in seconds. Default 60. */
   clockToleranceSeconds?: number;
   /** Narrow the algorithms further (public-key ones only). Default: what the issuer's discovery publishes. */
@@ -156,8 +178,9 @@ export class Verifier {
   }
 
   /** Check an access token. Resolves to who it speaks for; throws QAuthError (401, or 503 when keys can't be fetched). */
-  async verify(token: string): Promise<Identity> {
+  async verify(token: string, call: VerifyOptions = {}): Promise<Identity> {
     if (!token) throw refuse(TokenErrorCode.Missing, "No access token was sent.");
+    if (token.startsWith("qmk_")) return this.verifyKey(token, call);
     if (this.o.acceptAgents && (token.startsWith("qak_") || !token.includes("."))) {
       // an MCP server takes the signed tokens of agent sign-in only: a plain API key or a personal access token
       // (both opaque) is refused, so a script's broad key can't be pasted into an agent
@@ -214,6 +237,27 @@ export class Verifier {
       issuer: iss,
       expiresAt: new Date((payload.exp as number) * 1000),
       claims: payload,
+      token,
+    };
+  }
+
+  /** An organization's MCP key: checked with qAuth (never offline), valid only at the server named in `acceptKeys.app`. */
+  private async verifyKey(token: string, call: VerifyOptions): Promise<Identity> {
+    const ak = this.o.acceptKeys;
+    if (!ak?.client || !ak.app) throw refuse(TokenErrorCode.NotAccessToken, "An MCP key is not accepted at this server.");
+    const kc = await ak.client.validateKey(token, { app: ak.app, ...(call.clientIp ? { clientIp: call.clientIp } : {}) });
+    if (!kc.valid || !kc.key || kc.key.mcp !== ak.app) throw refuse(TokenErrorCode.NotAccessToken, "The MCP key is not valid, or it was revoked or has expired.");
+    const perms = [...new Set(Object.values(kc.key.permissions ?? {}).flat())].sort();
+    return {
+      subject: `key:${kc.key.id}`,
+      clientId: "",
+      kind: IdentityKinds.Key,
+      mcp: kc.key.mcp,
+      org: kc.key.orgId,
+      permissions: perms,
+      issuer: "",
+      expiresAt: kc.key.expiresAt ? new Date(kc.key.expiresAt) : new Date(8640000000000000),
+      claims: {},
       token,
     };
   }
@@ -483,7 +527,7 @@ export const PermissionsNotCarried = "PERMISSIONS_NOT_CARRIED";
  * minutes); qAuth re-checks the person's access every time the agent refreshes.
  */
 export function requireAgentPermission(identity: Identity | undefined, permission: string): void {
-  if (!identity || !identity.agent || !identity.org) throw new QAuthError(403, "FORBIDDEN", "This is not an AI agent's token for an organization.");
+  if (!identity || (!identity.agent && identity.kind !== IdentityKinds.Key) || !identity.org) throw new QAuthError(403, "FORBIDDEN", "This is not an AI agent's token or an MCP key for an organization.");
   if (identity.permissions === undefined) {
     throw new QAuthError(403, PermissionsNotCarried, "The token does not carry the person's permissions (the list was too long): ask GET /v1/me/permissions with this token.");
   }

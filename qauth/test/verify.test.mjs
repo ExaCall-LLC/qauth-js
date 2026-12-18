@@ -357,6 +357,39 @@ test("acceptAgents: the mcp claim and the kind come through; a plain API key or 
   await assert.rejects(v.verify(await agent({ aud: "https://voice.example.com/mcp", mcp: "app-77" })), refused(TokenErrorCode.WrongAudience));
 });
 
+// EXA-1588 part b: an organization's MCP key is checked with qAuth and is valid only at its own server.
+test("acceptKeys: an MCP key passes at its own server only, with the cut permissions", async () => {
+  const RESOURCE = "https://docs.example.com/mcp";
+  const calls = [];
+  const client = {
+    async validateKey(key, o) {
+      calls.push({ key, ...o });
+      if (key !== "qmk_good" || o.app !== "app-77") return { valid: false };
+      if (o.clientIp === "9.9.9.9") throw new QAuthError(401, "IP_NOT_ALLOWED", "not from here");
+      return { valid: true, key: { id: "k1", name: "n", tenantId: "t", orgId: "org-1", kind: "key", mcp: "app-77", scopes: [], apps: ["a"], permissions: { a: ["orbit:read", "orbit:deploy"], b: ["orbit:read"] } } };
+    },
+  };
+  const { iss } = await setup({ clientIds: undefined, audience: RESOURCE, acceptAgents: true });
+  const v = new Verifier({ issuers: [iss.issuer], audience: RESOURCE, acceptAgents: true, acceptKeys: { client, app: "app-77" }, fetch: iss.fetch });
+  const id = await v.verify("qmk_good", { clientIp: "1.2.3.4" });
+  assert.equal(id.kind, IdentityKinds.Key);
+  assert.equal(id.mcp, "app-77");
+  assert.equal(id.org, "org-1");
+  assert.equal(id.subject, "key:k1");
+  assert.deepEqual(id.permissions, ["orbit:deploy", "orbit:read"]);
+  assert.deepEqual(calls[0], { key: "qmk_good", app: "app-77", clientIp: "1.2.3.4" });
+  requireAgentPermission(id, "orbit:read");
+  assert.throws(() => requireAgentPermission(id, "orbit:admin"));
+  assert.throws(() => requireAgentPermission({ subject: "u", clientId: "c" }, "orbit:read"), /AI agent.s token or an MCP key/);
+  await assert.rejects(v.verify("qmk_bad"), refused(TokenErrorCode.NotAccessToken));
+  await assert.rejects(v.verify("qmk_good", { clientIp: "9.9.9.9" }), (e) => e.code === "IP_NOT_ALLOWED");
+  const other = new Verifier({ issuers: [iss.issuer], audience: RESOURCE, acceptAgents: true, acceptKeys: { client, app: "app-99" }, fetch: iss.fetch });
+  await assert.rejects(other.verify("qmk_good"), refused(TokenErrorCode.NotAccessToken));
+  const plain = new Verifier({ issuers: [iss.issuer], audience: RESOURCE, acceptAgents: true, fetch: iss.fetch });
+  await assert.rejects(plain.verify("qmk_good"), refused(TokenErrorCode.NotAccessToken));
+  await assert.rejects(v.verify("qak_0123456789abcdef"), refused(TokenErrorCode.NotAccessToken));
+});
+
 // EXA-1082 part B: the organization the person chose and their permissions travel in the agent token.
 test("agent tokens: org and permissions, and requireAgentPermission", async () => {
   const RESOURCE = "https://docs.example.com/mcp";

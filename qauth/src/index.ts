@@ -2186,7 +2186,9 @@ export interface KeyCheck {
     tenantId: string;
     orgId: string;
     /** "m2m" for a machine's key ("pat" later: a person's token). */
-    kind?: "m2m" | "pat";
+    kind?: "m2m" | "pat" | "key";
+    /** The MCP server app's id an MCP key is for (absent for any other key). */
+    mcp?: string;
     /** Whose key: an organization's integration, or the tenant's own services. */
     owner?: { type: "organization" | "tenant"; id: string };
     /** qAuth's own organization-API scopes (qauth:org:*), and older keys' scopes. */
@@ -2542,7 +2544,7 @@ export { createBff, Bff, safeReturnTo, type BffOptions, type BffSession, type Bf
 export { MemorySessionStore, type SessionStore } from "./bff-store.js";
 export { type ForwardOptions, type Upstream } from "./bff-forward.js";
 export { toNodeHandler } from "./bff-node.js";
-export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, IdentityKinds, type IdentityKind, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
+export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, IdentityKinds, type IdentityKind, type AcceptKeys, type VerifyOptions, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
 export { TokenErrorCode, parseRetryAfter } from "./errors.js";
 export { startDeviceSignIn, pollDeviceToken, pairDevice, type DeviceSignIn, type DeviceSignInOptions, type DeviceTokens } from "./device.js";
 export {

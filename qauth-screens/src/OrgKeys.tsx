@@ -2,14 +2,14 @@ import { Fragment, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Section, useLoad } from "./shared.js";
-import { adoptBodyKey, canCreate, canRevokeHere, daysToPause, defaultEnd, endBody, expiryChoices, itemsOf, keyState, pickSections, powerNames, tickEnabled, type KeyEnd, type KeyOptionsLike, type PickSection } from "./orgKeysRules.js";
+import { canCreate, canRevokeHere, defaultEnd, endBody, expiryChoices, itemsOf, keyState, pickSections, powerNames, tickEnabled, type KeyEnd, type KeyOptionsLike, type PickSection } from "./orgKeysRules.js";
 import { EditKeyDialog, SwitchKeyDialog, useWords } from "./KeyEdit.js";
 import { canEdit, switchAction } from "./keyEditRules.js";
 import type { MessageKey } from "./i18n.js";
 
 // Organization keys for an organization's own Owners and Admins (EXA-857):
-// orphaned keys (adopt, revoke) and the keys the organization made (list,
-// create from the app's API permissions, revoke).
+// the keys the organization made (list, create from the app's API permissions,
+// revoke). A key belongs to its organization, not to its maker (EXA-1602).
 
 /** A confirm dialog that runs an action and shows its error in the dialog. */
 function Ask({ trigger, title, body, confirmLabel, onConfirm, variant = "ghost" }: { trigger: ReactNode; title: string; body: string; confirmLabel: string; onConfirm: () => Promise<unknown>; variant?: "primary" | "ghost" }) {
@@ -43,19 +43,6 @@ function Ask({ trigger, title, body, confirmLabel, onConfirm, variant = "ghost" 
   );
 }
 
-interface Orphan {
-  id: string;
-  kind: "api" | "setup";
-  name: string;
-  prefix: string;
-  powers: string[];
-  maker: string;
-  makerName?: string;
-  orphanedAt: string;
-  ownerCapable: boolean;
-  pausesAt?: string;
-  paused: boolean;
-}
 interface PowerName {
   key: string;
   name: string;
@@ -67,98 +54,13 @@ function counted(t: (k: MessageKey, p?: Record<string, string | number>) => stri
 }
 
 /**
- * Orphaned keys of an organization: those whose maker left or lost the right
- * that made them possible. Only the organization's Owners see them (the
- * server answers 403 to anyone else); an Owner adopts one (a key that
- * appoints Owners needs a recent sign-in, asked here as "sign in again") or
- * revokes it. Needs the new organization model.
+ * @deprecated Orphaned keys no longer exist (EXA-1602): an API key belongs to its
+ * organization, not to the person who made it. Kept for one release so apps that
+ * import it still build; it shows a short note and calls nothing. Remove it from your screens.
  */
-export function OrgOrphanedKeys({ orgId }: { orgId: string }) {
-  const { t, api, locale } = useScreens();
-  const base = `/v1/orgs/${encodeURIComponent(orgId)}/orphaned-keys`;
-  const list = useLoad<Orphan[]>(base);
-  const known = useLoad<PowerName[]>(`/v1/orgs/${encodeURIComponent(orgId)}/org-permissions`);
-  const [done, setDone] = useState("");
-  const rows = list.data ?? [];
-  const notOwner = list.status === 403; // the server answers 403 to anyone who is not an Owner of the organization
-  const run = async (path: string, ok: string) => {
-    setDone("");
-    const r = await api.send("POST", `${base}/${path}`, {});
-    if (r !== undefined) {
-      setDone(ok);
-      list.reload();
-    }
-  };
-  const cols: UiColumn<Orphan>[] = [
-    {
-      field: "name",
-      header: t("common.name"),
-      render: (r) => (
-        <span style={{ display: "grid", gap: 2 }}>
-          <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-            <strong>{r.name}</strong>
-            <Badge tone="neutral">{t(r.kind === "setup" ? "okeys.orphan.kind.setup" : "okeys.orphan.kind.api")}</Badge>
-            {r.ownerCapable ? <Badge tone="warning">{t("okeys.orphan.ownerKey")}</Badge> : null}
-            {r.paused ? <Badge tone="danger">{t("okeys.orphan.paused")}</Badge> : null}
-          </span>
-          <code dir="ltr" style={{ fontSize: 11, opacity: 0.7 }}>{r.prefix}…</code>
-        </span>
-      ),
-    },
-    {
-      field: "maker",
-      header: t("okeys.orphan.why"),
-      render: (r) => {
-        const d = daysToPause(r.pausesAt);
-        return (
-          <span style={{ display: "grid", gap: 2, fontSize: 13 }}>
-            <span>{r.makerName || r.maker ? t("okeys.orphan.maker", { who: r.makerName || r.maker }) : t("okeys.orphan.makerGone")}</span>
-            <span style={{ opacity: 0.7 }}>{new Date(r.orphanedAt).toLocaleDateString(locale)}</span>
-            {!r.paused && d !== null ? <span style={{ opacity: 0.7 }}>{d === 0 ? t("okeys.orphan.pausesToday") : counted(t, locale, "okeys.orphan.pausesIn", d)}</span> : null}
-          </span>
-        );
-      },
-    },
-    {
-      field: "powers",
-      header: t("okeys.col.allows"),
-      render: (r) => {
-        const p = powerNames(r.powers, known.data ?? []);
-        return p.names.length || p.unknown ? <span style={{ fontSize: 13 }}>{[...p.names, ...(p.unknown ? [counted(t, locale, "okeys.allows.other", p.unknown)] : [])].join(" · ")}</span> : "—";
-      },
-    },
-    {
-      field: "id",
-      header: "",
-      render: (r) => (
-        <span style={{ display: "inline-flex", gap: 2 }}>
-          <Ask
-            variant="primary"
-            trigger={t("okeys.orphan.adopt")}
-            title={t("okeys.orphan.adoptTitle", { name: r.name })}
-            body={t(adoptBodyKey(r))}
-            confirmLabel={t("okeys.orphan.adopt")}
-            onConfirm={() => run(`${encodeURIComponent(r.id)}/adopt`, t("okeys.orphan.adopted", { name: r.name }))}
-          />
-          <Ask
-            trigger={t("okeys.orphan.revoke")}
-            title={t("okeys.orphan.revokeTitle", { name: r.name })}
-            body={t("okeys.orphan.revokeBody")}
-            confirmLabel={t("okeys.orphan.revoke")}
-            onConfirm={() => run(`${encodeURIComponent(r.id)}/revoke`, t("okeys.orphan.revoked", { name: r.name }))}
-          />
-        </span>
-      ),
-    },
-  ];
-  return (
-    <Section title={t("okeys.orphan.title")} hint={t("okeys.orphan.hint")}>
-      {notOwner ? <Alert tone="info">{t("okeys.ownerOnly")}</Alert> : list.error ? <Alert tone="danger">{list.error}</Alert> : null}
-      {done ? <Alert tone="success">{done}</Alert> : null}
-      {!list.loading && !list.error && !rows.length ? <EmptyState title={t("okeys.orphan.none")} /> : null}
-      {rows.length ? <Table<Orphan> data={rows} columns={cols} getRowId={(r) => r.id} loading={list.loading} /> : null}
-    </Section>
-  );
+export function OrgOrphanedKeys(_props: { orgId: string }) {
+  const { t } = useScreens();
+  return <Alert tone="info">{t("okeys.orphan.retired")}</Alert>;
 }
 
 interface OrgKey {
@@ -172,7 +74,6 @@ interface OrgKey {
   /** Switched off by hand (EXA-1083): refused until switched on. */
   disabledAt?: string;
   pausedAt?: string;
-  orphanedAt?: string;
   /** The server says the calling app made this key, so it may revoke it. */
   revocableHere?: boolean;
 }
@@ -231,7 +132,7 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
       header: t("okeys.col.status"),
       render: (r) => {
         const st = keyState(r);
-        return <Badge tone={st === "active" ? "success" : st === "paused" || st === "orphaned" || st === "disabled" ? "warning" : "neutral"}>{t(`okeys.state.${st}` as MessageKey)}</Badge>;
+        return <Badge tone={st === "active" ? "success" : st === "paused" || st === "disabled" ? "warning" : "neutral"}>{t(`okeys.state.${st}` as MessageKey)}</Badge>;
       },
     },
     {

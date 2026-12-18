@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QAuthScreens, OrgOrphanedKeys, OrgApiKeys, ScreenError } from "../dist/index.js";
 import { keysAr, keysEn } from "../dist/i18nKeys.js";
-import { adoptBodyKey, adoptNeedsFresh, canCreate, canRevokeHere, daysToPause, defaultEnd, endBody, errorWordsKey, expiryChoices, expiryFromDays, itemsOf, keyState, pickSections, powerNames, tickEnabled } from "../dist/orgKeysRules.js";
+import { canCreate, canRevokeHere, defaultEnd, endBody, errorWordsKey, expiryChoices, expiryFromDays, itemsOf, keyState, pickSections, powerNames, tickEnabled } from "../dist/orgKeysRules.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 Element.prototype.scrollIntoView ??= () => {};
@@ -46,11 +46,6 @@ const setValue = (input, v) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
-const orphans = [
-  { id: "k1", kind: "api", name: "Billing sync", prefix: "qak_abc123", powers: ["org.read", "org.unknown.future"], maker: "u9", makerName: "gone@shop.test", orphanedAt: "2026-11-30T10:00:00Z", ownerCapable: false, paused: false },
-  { id: "k2", kind: "api", name: "Owner robot", prefix: "qak_def456", powers: ["org.owners.manage"], maker: "u9", orphanedAt: "2026-11-30T10:00:00Z", ownerCapable: true, pausesAt: "2099-01-01T00:00:00Z", paused: false },
-  { id: "k3", kind: "setup", name: "CI setup", prefix: "qsk_ghi789", powers: [], maker: "", orphanedAt: "2026-11-30T10:00:00Z", ownerCapable: false, paused: false },
-];
 const names = [{ key: "org.read", name: "Read the organization" }, { key: "org.owners.manage", name: "Appoint and remove owners" }];
 
 describe("the rules", () => {
@@ -59,25 +54,10 @@ describe("the rules", () => {
     expect(keyState({}, now)).toBe("active");
     expect(keyState({ revokedAt: "2026-12-01T00:00:00Z", pausedAt: "2026-12-01T00:00:00Z" }, now)).toBe("revoked");
     expect(keyState({ expiresAt: "2026-12-01T00:00:00Z" }, now)).toBe("expired");
-    expect(keyState({ orphanedAt: "2026-11-30T00:00:00Z", pausedAt: "2026-12-01T00:00:00Z" }, now)).toBe("orphaned");
     expect(keyState({ pausedAt: "2026-12-01T00:00:00Z" }, now)).toBe("paused");
   });
   it("powers show as names, unknown ones are counted never printed", () => {
     expect(powerNames(["org.read", "x.y", "org.owners.manage"], names)).toEqual({ names: ["Read the organization", "Appoint and remove owners"], unknown: 1 });
-  });
-  it("adopt asks a fresh sign-in only for a key that appoints Owners, never a setup key", () => {
-    expect(adoptNeedsFresh({ kind: "api", ownerCapable: true })).toBe(true);
-    expect(adoptNeedsFresh({ kind: "api", ownerCapable: false })).toBe(false);
-    expect(adoptNeedsFresh({ kind: "setup", ownerCapable: true })).toBe(false);
-    expect(adoptBodyKey({ kind: "setup" })).toBe("okeys.orphan.adoptSetupBody");
-    expect(adoptBodyKey({ kind: "api", ownerCapable: true })).toBe("okeys.orphan.adoptOwnersBody");
-    expect(adoptBodyKey({ kind: "api" })).toBe("okeys.orphan.adoptBody");
-  });
-  it("days to pause", () => {
-    const now = new Date("2026-12-02T12:00:00Z");
-    expect(daysToPause(undefined, now)).toBeNull();
-    expect(daysToPause("2026-12-05T12:00:00Z", now)).toBe(3);
-    expect(daysToPause("2026-11-01T00:00:00Z", now)).toBe(0);
   });
   it("a new key needs a name, a permission or power and an end (a day count or never); only keys an app made are revoked here", () => {
     const ok = { name: "A", permissions: ["p1"], powers: [], end: 90, busy: false };
@@ -146,83 +126,21 @@ describe("the words", () => {
     }
   });
   it("counted messages have all six forms in both languages", () => {
-    for (const base of ["okeys.orphan.pausesIn", "okeys.allows.perms", "okeys.allows.other"]) for (const f of ["zero", "one", "two", "few", "many", "other"]) {
+    for (const base of ["okeys.allows.perms", "okeys.allows.other"]) for (const f of ["zero", "one", "two", "few", "many", "other"]) {
       expect(keysEn[`${base}.${f}`], `${base}.${f}`).toBeTruthy();
       expect(keysAr[`${base}.${f}`], `${base}.${f}`).toBeTruthy();
     }
   });
 });
 
-describe("orphaned keys", () => {
-  const base = "/v1/orgs/o1/orphaned-keys";
-  const routes = { [base]: orphans, "/v1/orgs/o1/org-permissions": names };
-
-  it("lists them with the maker, the reason and what each allows as names; paused-in days; Arabic is right-to-left", async () => {
-    const el = await render(<QAuthScreens transport={fakeTransport(routes)}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    for (const s of ["Orphaned keys", "Billing sync", "Made by gone@shop.test", "Read the organization", "1 other power", "Appoints Owners", "Setup key", "Appoint and remove owners"]) expect(el.textContent).toContain(s);
-    expect(el.textContent).toMatch(/Pauses in \d+ days if nobody adopts it/);
-    expect(el.textContent).not.toContain("org.owners.manage");
-    expect(el.textContent).not.toContain("org.unknown.future");
-    const ar = await render(<QAuthScreens transport={fakeTransport(routes)} locale="ar"><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    expect(ar.querySelector('[dir="rtl"]')).not.toBeNull();
-    for (const s of ["المفاتيح اليتيمة", "تبنّي", "إلغاء"]) expect(ar.textContent).toContain(s);
-  });
-
-  it("adopting asks first, says what it means, then posts", async () => {
-    const tr = fakeTransport(routes);
+describe("OrgOrphanedKeys (deprecated, EXA-1602)", () => {
+  it("shows only a short note, in both languages, and calls nothing", async () => {
+    const tr = fakeTransport({});
     const el = await render(<QAuthScreens transport={tr}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    await act(async () => buttons(el).filter((b) => b.textContent.trim() === "Adopt")[0].click());
-    await wait();
-    const d = lastDialog();
-    expect(d.textContent).toContain("Adopt Billing sync?");
-    expect(d.textContent).toContain("never stronger than its maker");
-    await act(async () => buttons(d).filter((b) => b.textContent.trim() === "Adopt").pop().click());
-    await wait();
-    expect(tr.calls).toContainEqual(["POST", base + "/k1/adopt", {}]);
-    expect(el.textContent).toContain("You adopted Billing sync.");
-  });
-
-  it("a key that appoints Owners says so, and an ended sign-in becomes 'sign in again', not a code", async () => {
-    const tr = fakeTransport(routes, (m, p) => {
-      if (p.endsWith("/k2/adopt")) throw new ScreenError(401, "SESSION_ENDED", "Making a key ... ENDED", undefined);
-      return {};
-    });
-    let signedAgain = 0;
-    const el = await render(<QAuthScreens transport={tr} onSignInAgain={() => signedAgain++}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    await act(async () => buttons(el).filter((b) => b.textContent.trim() === "Adopt")[1].click());
-    await wait();
-    let d = lastDialog();
-    expect(d.textContent).toContain("appoints and removes Owners");
-    expect(d.textContent).not.toContain("recent sign-in");
-    await act(async () => buttons(d).filter((b) => b.textContent.trim() === "Adopt").pop().click());
-    await wait();
-    d = lastDialog();
-    expect(d.textContent).toContain("Sign in again");
-    expect(document.body.textContent).not.toContain("SESSION_ENDED");
-    await act(async () => buttons(d).find((b) => /sign in/i.test(b.textContent)).click());
-    expect(signedAgain).toBe(1);
-  });
-
-  it("revoking asks first, then posts", async () => {
-    const tr = fakeTransport(routes);
-    const el = await render(<QAuthScreens transport={tr}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    await act(async () => buttons(el).filter((b) => b.textContent.trim() === "Revoke")[2].click());
-    await wait();
-    const d = lastDialog();
-    expect(d.textContent).toContain("Revoke CI setup?");
-    await act(async () => buttons(d).filter((b) => b.textContent.trim() === "Revoke").pop().click());
-    await wait();
-    expect(tr.calls).toContainEqual(["POST", base + "/k3/revoke", {}]);
-  });
-
-  it("someone who is not an Owner gets words, in Arabic too; nothing waiting says so", async () => {
-    const refused = new ScreenError(403, "FORBIDDEN", "Only an Owner of the organization, signed in, handles its orphaned keys.");
-    const el = await render(<QAuthScreens transport={fakeTransport({ [base]: refused, "/v1/orgs/o1/org-permissions": names })}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    expect(el.textContent).toContain("Only an Owner of this organization");
-    const ar = await render(<QAuthScreens locale="ar" transport={fakeTransport({ [base]: refused, "/v1/orgs/o1/org-permissions": names })}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    expect(ar.textContent).toContain("إلا أحد ملّاكها");
-    const none = await render(<QAuthScreens transport={fakeTransport({ [base]: [], "/v1/orgs/o1/org-permissions": names })}><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
-    expect(none.textContent).toContain("No keys are waiting for an Owner.");
+    expect(el.textContent).toContain("Orphaned keys no longer exist: an API key belongs to its organization, not to the person who made it.");
+    expect(tr.calls).toEqual([]);
+    const ar = await render(<QAuthScreens transport={fakeTransport({})} locale="ar"><OrgOrphanedKeys orgId="o1" /></QAuthScreens>);
+    expect(ar.textContent).toContain("لم يعد هناك مفاتيح يتيمة");
   });
 });
 
