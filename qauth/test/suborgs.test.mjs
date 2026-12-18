@@ -54,3 +54,12 @@ test("subOrgs.inviteFirstAdmin sends the idempotency key header only when asked"
   await org.subOrgs.inviteFirstAdmin("c1", "a@x.test");
   assert.deepEqual(seen, ["retry-1", null]);
 });
+
+test("subOrgs.inviteFirstAdmin carries the person's name, language and phone; create carries adminName, adminLanguage, adminPhone (EXA-1601)", async () => {
+  const q = fake({ orgId: "c1", adminExisting: false, invited: true, invitationId: "inv-1" });
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q.fetch }).org("p1");
+  await org.subOrgs.inviteFirstAdmin("c1", "boss@x.test", { name: "Sara Harbi", language: "ar", phone: "+966501234821" });
+  assert.deepEqual(q.calls[0].body, { email: "boss@x.test", name: "Sara Harbi", language: "ar", phone: "+966501234821" });
+  await org.subOrgs.create({ name: "Acme", adminEmail: "boss@x.test", adminName: "Sara Harbi", adminLanguage: "en", adminPhone: "+966501234821" });
+  assert.deepEqual(q.calls[1].body, { name: "Acme", adminEmail: "boss@x.test", adminName: "Sara Harbi", adminLanguage: "en", adminPhone: "+966501234821" });
+});

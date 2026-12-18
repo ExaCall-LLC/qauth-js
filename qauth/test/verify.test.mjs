@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, SignJWT, UnsecuredJWT } from "jose";
-import { Verifier, QAuthError, TokenErrorCode, requireAgentPermission, PermissionsNotCarried } from "../dist/index.js";
+import { Verifier, QAuthError, TokenErrorCode, IdentityKinds, requireAgentPermission, PermissionsNotCarried } from "../dist/index.js";
 import { fakeIssuer, ISSUER, CLIENT } from "./fake-issuer.mjs";
 
 const refused = (code, status = 401) => (e) => {
@@ -337,6 +337,24 @@ test("acceptAgents: an agent token for this resource passes; another resource, a
   assert.throws(() => new Verifier({ issuers: [iss.issuer], acceptAgents: true, fetch: iss.fetch }), /audience/);
   assert.throws(() => new Verifier({ issuers: [iss.issuer], fetch: iss.fetch }), /client id/);
   assert.throws(() => new Verifier({ issuers: [iss.issuer, "https://other.qapps.test"], audience: RESOURCE, acceptAgents: true, fetch: iss.fetch }), /exactly one issuer/);
+});
+
+// EXA-1588: the MCP server app the token is for, the kind of caller, and no plain keys at an MCP server.
+test("acceptAgents: the mcp claim and the kind come through; a plain API key or personal token is refused", async () => {
+  const RESOURCE = "https://docs.example.com/mcp";
+  const { iss, v } = await setup({ clientIds: undefined, audience: RESOURCE, acceptAgents: true });
+  const agent = (over = {}) => iss.sign({ client_id: "qac_abc", aud: RESOURCE, act: { sub: "qac_abc" }, jti: "agt_1", ...over }, { typ: "at+jwt" });
+  const id = await v.verify(await agent({ mcp: "app-77" }));
+  assert.equal(id.kind, IdentityKinds.Agent);
+  assert.equal(id.mcp, "app-77");
+  const old = await v.verify(await agent());
+  assert.equal(old.kind, "agent");
+  assert.equal(old.mcp, undefined);
+  for (const opaque of ["qak_0123456789abcdef", "pat-0123456789abcdef"]) {
+    await assert.rejects(v.verify(opaque), refused(TokenErrorCode.NotAccessToken));
+  }
+  // another MCP server's claim never turns into this one's: the audience still decides
+  await assert.rejects(v.verify(await agent({ aud: "https://voice.example.com/mcp", mcp: "app-77" })), refused(TokenErrorCode.WrongAudience));
 });
 
 // EXA-1082 part B: the organization the person chose and their permissions travel in the agent token.

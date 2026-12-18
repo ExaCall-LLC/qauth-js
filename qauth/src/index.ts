@@ -214,6 +214,22 @@ export interface NewSubOrg {
   /** The explicit form of leaving `adminEmail` out; not together with an `adminEmail`. */
   noAdmin?: boolean;
   /**
+   * The first admin's display name (optional, with `adminEmail`): the name of a new account and
+   * the greeting in its email. An existing account's name is never changed.
+   */
+  adminName?: string;
+  /**
+   * The first admin's language, `"ar"` or `"en"` (optional): the email and the accept page use it,
+   * and it becomes a new account's preferred language.
+   */
+  adminLanguage?: "ar" | "en";
+  /**
+   * The first admin's phone in E.164, e.g. `+966501234821` (optional): saved on a new account as
+   * not verified. qAuth sends no SMS or call for it; the person verifies it later as usual.
+   * A wrong value is a 422 with field errors.
+   */
+  adminPhone?: string;
+  /**
    * Levels per API (API id -> ids of that API's own levels), each directly
    * below one of the parent's levels there (new organization model: or below another level
    * the child holds, a chain with no gaps whose top sits below the parent's; the parent has
@@ -1354,9 +1370,15 @@ export class OrgClient {
      * 409 `admin_exists` once the child has an admin, 409 `invite_pending`
      * while an invitation waits; 404 for a child that is not a direct child.
      * With `idempotencyKey` a retry answers the first answer, with no second email.
+     *
+     * `name`, `language` (`"ar"` | `"en"`) and `phone` (E.164) describe the person, all optional:
+     * the email greets them by name and arrives in their language, and a new account gets the
+     * name, the preferred language and the phone (saved as not verified; qAuth sends no SMS or
+     * call for it). An existing account is never changed. A wrong value is a 422 with field
+     * errors; a resend keeps the details.
      */
-    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string } = {}): Promise<FirstAdmin> =>
-      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string } = {}): Promise<FirstAdmin> =>
+      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
     /**
      * A new link and seven more days for the child's pending first-admin
      * invitation (emailed to the person only; the old link stops working).
@@ -2520,7 +2542,7 @@ export { createBff, Bff, safeReturnTo, type BffOptions, type BffSession, type Bf
 export { MemorySessionStore, type SessionStore } from "./bff-store.js";
 export { type ForwardOptions, type Upstream } from "./bff-forward.js";
 export { toNodeHandler } from "./bff-node.js";
-export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
+export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, IdentityKinds, type IdentityKind, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
 export { TokenErrorCode, parseRetryAfter } from "./errors.js";
 export { startDeviceSignIn, pollDeviceToken, pairDevice, type DeviceSignIn, type DeviceSignInOptions, type DeviceTokens } from "./device.js";
 export {

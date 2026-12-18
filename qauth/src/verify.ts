@@ -79,6 +79,10 @@ export interface VerifierOptions {
   now?: () => Date;
 }
 
+/** The kinds of caller at an MCP server: an AI agent's token from agent sign-in, or an organization's MCP key (checked through qAuth). */
+export const IdentityKinds = { Agent: "agent", Key: "key" } as const;
+export type IdentityKind = (typeof IdentityKinds)[keyof typeof IdentityKinds];
+
 /** The person (or app) an access token speaks for. */
 export interface Identity {
   /** The person's id at the issuer: key everything on this (with `issuer`). */
@@ -87,6 +91,10 @@ export interface Identity {
   clientId: string;
   /** True when the token was made for an AI agent acting for the person (only with `acceptAgents`); `clientId` is then the agent's client. */
   agent?: boolean;
+  /** What kind of caller the token is: `"agent"` for an AI agent's token from agent sign-in (only with `acceptAgents`). */
+  kind?: IdentityKind;
+  /** For an agent token: the id of the MCP server app the token was made for (the `mcp` claim; absent on a token made before MCP servers had their own apps). */
+  mcp?: string;
   /** For an agent token: the organization the person chose when they let the agent in; it acts for them there only. */
   org?: string;
   /**
@@ -150,6 +158,11 @@ export class Verifier {
   /** Check an access token. Resolves to who it speaks for; throws QAuthError (401, or 503 when keys can't be fetched). */
   async verify(token: string): Promise<Identity> {
     if (!token) throw refuse(TokenErrorCode.Missing, "No access token was sent.");
+    if (this.o.acceptAgents && (token.startsWith("qak_") || !token.includes("."))) {
+      // an MCP server takes the signed tokens of agent sign-in only: a plain API key or a personal access token
+      // (both opaque) is refused, so a script's broad key can't be pasted into an agent
+      throw refuse(TokenErrorCode.NotAccessToken, "A plain API key or personal access token is not accepted at an MCP server.");
+    }
     let iss: unknown;
     let alg: unknown;
     let typ: unknown;
@@ -194,7 +207,8 @@ export class Verifier {
     return {
       subject: payload.sub as string,
       clientId: client,
-      ...(agent ? { agent: true } : {}),
+      ...(agent ? { agent: true, kind: IdentityKinds.Agent } : {}),
+      ...(agent && typeof payload.mcp === "string" ? { mcp: payload.mcp } : {}),
       ...(agent && typeof payload.org === "string" ? { org: payload.org } : {}),
       ...(agent && Array.isArray(payload.permissions) ? { permissions: payload.permissions.filter((p): p is string => typeof p === "string") } : {}),
       issuer: iss,
