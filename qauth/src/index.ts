@@ -1979,10 +1979,24 @@ export interface SessionSettings {
   emailChannel?: string;
   /** Who invitation and access emails name as the sender (default "person"). */
   inviterShown?: "person" | "org" | "none";
+  /** The channel this app sends through for each kind (qAuth EXA-1695), by id or (on a write) name; "" = the tenant's default of the kind. `email` is the same setting as `emailChannel` (the older name). A channel left out of a save keeps its saved value; `""` = the default. */
+  channels?: SessionChannels;
   /** @deprecated Retired with the embedded add-a-passkey page (always false). */
   embedPasskeyPage: boolean;
   /** @deprecated Retired (always false). */
   embedPasskeyDevOrigins: boolean;
+}
+
+/** The channel an app chose for each kind of send: one of the tenant's OWN channels of that kind (another tenant's or another kind's is refused). "" = the tenant's default channel of the kind. */
+export interface SessionChannels {
+  /** Invitations, access notices, password resets, email codes. Left out of a save: keeps the saved value; `""`: the default. */
+  email?: string;
+  /** Text messages through an SMS channel. Left out of a save: keeps the saved value; `""`: the default. */
+  sms?: string;
+  /** WhatsApp sign-in and confirmation codes. Left out of a save: keeps the saved value; `""`: the default. */
+  whatsapp?: string;
+  /** The code provider: sign-in, second-step and quick-check codes by SMS and phone call, and their checks. Left out of a save: keeps the saved value; `""`: the default. */
+  otp?: string;
 }
 
 /** Minutes (1 to 1440) without activity in the browser, or "never" | "default" (the tenant's rule). `"always"` is read for compatibility and saved as `singleSignOn: "quick_check"`. */
