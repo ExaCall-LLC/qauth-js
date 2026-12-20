@@ -76,6 +76,17 @@ export interface VerifierOptions {
    * `verify(token, { clientIp })` when a key may carry an address list.
    */
   acceptKeys?: AcceptKeys;
+  /**
+   * At one of YOUR APIs: also accept the tokens an MCP server got for your API by exchanging an AI agent's token for
+   * the person (RFC 8693, EXA-1843). Lists the ids of the MCP server apps (their app ids in qAuth) you trust. Set
+   * `audience` to your API's id and `issuers` to the tenant's issuer (exactly one); `clientIds` may be empty. An
+   * exchanged token has no `client_id` and an `act` chain of exactly two levels (the MCP server, then the agent's
+   * client); it is accepted only when the outer actor is the token's `mcp` claim and is in this list, and the chain is
+   * neither deeper nor shallower. The identity has `exchanged: true`, `kind: "exchanged"`, `mcp`, `org`, `permissions`
+   * (the person's permissions in your API cut to the server's list and the scope asked) and `actChain`. It lives ten
+   * minutes at most.
+   */
+  trustedMcp?: string[];
   /** Leeway for exp/nbf/iat in seconds. Default 60. */
   clockToleranceSeconds?: number;
   /** Narrow the algorithms further (public-key ones only). Default: what the issuer's discovery publishes. */
@@ -102,7 +113,7 @@ export interface VerifierOptions {
 }
 
 /** The kinds of caller at an MCP server: an AI agent's token from agent sign-in, or an organization's MCP key (checked through qAuth). */
-export const IdentityKinds = { Agent: "agent", Key: "key" } as const;
+export const IdentityKinds = { Agent: "agent", Key: "key", Exchanged: "exchanged" } as const;
 export type IdentityKind = (typeof IdentityKinds)[keyof typeof IdentityKinds];
 
 /** The person (or app) an access token speaks for. */
@@ -113,8 +124,12 @@ export interface Identity {
   clientId: string;
   /** True when the token was made for an AI agent acting for the person (only with `acceptAgents`); `clientId` is then the agent's client. */
   agent?: boolean;
-  /** What kind of caller the token is: `"agent"` for an AI agent's token from agent sign-in (only with `acceptAgents`). */
+  /** What kind of caller the token is: `"agent"` for an AI agent's token from agent sign-in (only with `acceptAgents`), `"exchanged"` for a token an MCP server exchanged for your API (only with `trustedMcp`). */
   kind?: IdentityKind;
+  /** True for a token an MCP server got by exchanging an agent's token (only with `trustedMcp`); `clientId` is then empty and `mcp` is the server. */
+  exchanged?: boolean;
+  /** The delegation chain (`act`, RFC 8693), outermost first: the agent's client for an agent's token, the MCP server then the agent's client for an exchanged one. */
+  actChain?: string[];
   /** For an agent token: the id of the MCP server app the token was made for (the `mcp` claim; absent on a token made before MCP servers had their own apps). */
   mcp?: string;
   /** For an agent token: the organization the person chose when they let the agent in; it acts for them there only. */
@@ -163,7 +178,12 @@ export class Verifier {
       throw new Error("Verifier: acceptAgents needs an audience (your MCP server's resource URL)");
     }
     if (o.clientIds?.some((c) => !c)) throw new Error("Verifier: a client id is empty");
-    if (!o.clientIds?.length && !o.acceptAgents) throw new Error("Verifier: at least one client id is required");
+    if (o.trustedMcp?.length) {
+      if (iss.length !== 1) throw new Error("Verifier: trustedMcp needs exactly one issuer (your tenant's issuer, pinned)");
+      if (!(Array.isArray(o.audience) ? o.audience.length : o.audience)) throw new Error("Verifier: trustedMcp needs an audience (your API's id)");
+      if (o.trustedMcp.some((m) => !m)) throw new Error("Verifier: trustedMcp holds an empty MCP server id");
+    }
+    if (!o.clientIds?.length && !o.acceptAgents && !o.trustedMcp?.length) throw new Error("Verifier: at least one client id is required");
     if (o.algorithms?.some((a) => !ASYMMETRIC.has(a))) throw new Error("Verifier: only public-key algorithms are allowed");
     if (o.algorithms && !o.algorithms.length) throw new Error("Verifier: algorithms must not be empty");
     for (const i of iss) {
@@ -223,17 +243,43 @@ export class Verifier {
     // ID tokens are signed by the same keys and carry client_id too: refuse anything with ID-token claims
     if (ID_TOKEN_CLAIMS.some((c) => c in payload)) throw refuse(TokenErrorCode.NotAccessToken, "This is not an access token.");
     const client = typeof payload.client_id === "string" && payload.client_id ? payload.client_id : undefined;
+    const { chain, nested } = actChainOf(payload.act);
+    if (!client && this.o.trustedMcp?.length && nested) return this.exchangedIdentity(payload, iss, chain, token);
     if (!client) throw refuse(TokenErrorCode.WrongClient, "The access token names no client (client_id).");
     const act = payload.act as { sub?: unknown } | undefined;
-    const agent = !!this.o.acceptAgents && typeof act === "object" && act !== null && typeof act.sub === "string" && act.sub === client;
+    // an agent's own token has ONE level of act: a chain is an exchanged token, never an agent's
+    const agent = !nested && !!this.o.acceptAgents && typeof act === "object" && act !== null && typeof act.sub === "string" && act.sub === client;
     if (!agent && !this.clients.has(client)) throw refuse(TokenErrorCode.WrongClient, "The access token was issued to an app this service does not accept.");
     return {
       subject: payload.sub as string,
       clientId: client,
-      ...(agent ? { agent: true, kind: IdentityKinds.Agent } : {}),
+      ...(agent ? { agent: true, kind: IdentityKinds.Agent, actChain: chain } : {}),
       ...(agent && typeof payload.mcp === "string" ? { mcp: payload.mcp } : {}),
       ...(agent && typeof payload.org === "string" ? { org: payload.org } : {}),
       ...(agent && Array.isArray(payload.permissions) ? { permissions: payload.permissions.filter((p): p is string => typeof p === "string") } : {}),
+      issuer: iss,
+      expiresAt: new Date((payload.exp as number) * 1000),
+      claims: payload,
+      token,
+    };
+  }
+
+  /** A token an MCP server exchanged for your API (`trustedMcp`): no client, a chain of exactly two, from a server you trust. */
+  private exchangedIdentity(payload: JWTPayload, iss: string, chain: string[], token: string): Identity {
+    const mcp = typeof payload.mcp === "string" ? payload.mcp : "";
+    if (chain.length !== 2 || !chain[0] || !chain[1] || !mcp || chain[0] !== mcp) {
+      throw refuse(TokenErrorCode.WrongClient, "The token's act chain is not an MCP server acting for an agent.");
+    }
+    if (!this.o.trustedMcp!.includes(mcp)) throw refuse(TokenErrorCode.WrongClient, "The token was made for an MCP server this API does not trust.");
+    return {
+      subject: payload.sub as string,
+      clientId: "",
+      kind: IdentityKinds.Exchanged,
+      exchanged: true,
+      mcp,
+      ...(typeof payload.org === "string" ? { org: payload.org } : {}),
+      ...(Array.isArray(payload.permissions) ? { permissions: payload.permissions.filter((p): p is string => typeof p === "string") } : {}),
+      actChain: chain,
       issuer: iss,
       expiresAt: new Date((payload.exp as number) * 1000),
       claims: payload,
@@ -515,6 +561,21 @@ function answerFor(e: QAuthError): { status: number; headers: Record<string, str
   return { status, headers, body };
 }
 
+/** The act claim as a chain of subjects, outermost first; `nested` is true when it has more than one level (or is no object): the mark of an exchanged token. */
+function actChainOf(act: unknown): { chain: string[]; nested: boolean } {
+  const chain: string[] = [];
+  let cur: unknown = act;
+  let depth = 0;
+  while (typeof cur === "object" && cur !== null && !Array.isArray(cur) && depth < 8) {
+    const a = cur as { sub?: unknown; act?: unknown };
+    chain.push(typeof a.sub === "string" ? a.sub : "");
+    if (!("act" in a)) return { chain, nested: chain.length > 1 };
+    cur = a.act;
+    depth++;
+  }
+  return { chain, nested: chain.length > 0 || (act !== undefined && act !== null) };
+}
+
 /** The code of the refusal `requireAgentPermission` throws when the token carries no permissions list. */
 export const PermissionsNotCarried = "PERMISSIONS_NOT_CARRIED";
 
@@ -527,7 +588,7 @@ export const PermissionsNotCarried = "PERMISSIONS_NOT_CARRIED";
  * minutes); qAuth re-checks the person's access every time the agent refreshes.
  */
 export function requireAgentPermission(identity: Identity | undefined, permission: string): void {
-  if (!identity || (!identity.agent && identity.kind !== IdentityKinds.Key) || !identity.org) throw new QAuthError(403, "FORBIDDEN", "This is not an AI agent's token or an MCP key for an organization.");
+  if (!identity || (!identity.agent && !identity.exchanged && identity.kind !== IdentityKinds.Key) || !identity.org) throw new QAuthError(403, "FORBIDDEN", "This is not an AI agent's token or an MCP key for an organization.");
   if (identity.permissions === undefined) {
     throw new QAuthError(403, PermissionsNotCarried, "The token does not carry the person's permissions (the list was too long): ask GET /v1/me/permissions with this token.");
   }

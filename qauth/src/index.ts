@@ -2559,6 +2559,7 @@ export { MemorySessionStore, type SessionStore } from "./bff-store.js";
 export { type ForwardOptions, type Upstream } from "./bff-forward.js";
 export { toNodeHandler } from "./bff-node.js";
 export { Verifier, bearerToken, errorResponse, identityOf, requireAgentPermission, PermissionsNotCarried, IdentityKinds, type IdentityKind, type AcceptKeys, type VerifyOptions, type VerifierOptions, type Identity, type ConnectMiddleware, type MiddlewareRequest, type MiddlewareResponse } from "./verify.js";
+export { ExchangeClient, type ExchangeConfig, type ExchangeOptions, type ExchangedToken } from "./exchange.js";
 export { TokenErrorCode, parseRetryAfter } from "./errors.js";
 export { startDeviceSignIn, pollDeviceToken, pairDevice, type DeviceSignIn, type DeviceSignInOptions, type DeviceTokens } from "./device.js";
 export {
