@@ -80,6 +80,7 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
     const out = new Headers({ "content-type": res.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
     const wait = res.headers.get("retry-after");
     if (wait && /^\d+$/.test(wait.trim())) out.set("retry-after", wait.trim()); // a 429's wait, so the screens can count it down
-    return new Response(await res.text(), { status: res.status, headers: out });
+    const bodiless = res.status === 204 || res.status === 205 || res.status === 304; // a Response of these takes no body
+    return new Response(bodiless ? null : await res.text(), { status: res.status, headers: out });
   };
 }

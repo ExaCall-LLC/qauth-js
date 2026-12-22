@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QAuthScreens, OrgMembers, OrgRoles, OrgWaitingChanges, OrgAskToParent, OrgAppAccess, OrgLevels, OrgUndoLinks, ScreenError } from "../dist/index.js";
@@ -51,6 +51,8 @@ function peopleRoutes(model, members) {
     [`${base}/api-keys`]: [],
   };
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("People under the new organization model (EXA-858)", () => {
   it("model off: the screen is as it was and asks nothing of the new model", async () => {
@@ -125,6 +127,8 @@ describe("People under the new organization model (EXA-858)", () => {
   });
 
   it("a waiting Owner change shows as a warning with the buttons qAuth allowed, in words", async () => {
+    // the clock stands still, so the time left is exact (with a real one it read 4 h 59 min, or 5 h within the same millisecond)
+    vi.useFakeTimers({ toFake: ["Date"] });
     const routes = peopleRoutes({ newOrgModel: true, builtInRole: "owner" }, [lina, omar, sara]);
     routes[`${base}/pending-actions`] = [
       { id: "pa_1", orgId: "o1", kind: "owner_change", target: "u3", payload: { role: "owner" }, why: "delay", requestedBy: "key:k1", keyMaker: "u1", runAt: new Date(Date.now() + 5 * 3600_000).toISOString(), status: "pending", you: { cancel: true, approve: false } },
@@ -134,7 +138,7 @@ describe("People under the new organization model (EXA-858)", () => {
     const el = await render(<QAuthScreens transport={tr}><OrgMembers orgId="o1" /></QAuthScreens>);
     expect(el.textContent).toContain("Sara becomes an Owner");
     expect(el.textContent).toContain("Asked by the key \"Billing sync\" (made by Lina).");
-    expect(el.textContent).toContain("applies in 4 h");
+    expect(el.textContent).toContain("It applies in 5 h 0 min unless");
     expect(el.textContent).not.toContain("owner_change");
     expect(buttons(el, "Cancel change").length).toBe(1);
     expect(buttons(el, "Approve").length).toBe(0);

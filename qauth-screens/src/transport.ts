@@ -40,6 +40,8 @@ export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) =>
     if (method !== "GET") headers["x-qauth-request"] = "1";
     if (body !== undefined) headers["content-type"] = "application/json";
     const res = await f(base + path, { method, headers, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body) });
+    // "Done, nothing to say" (e.g. declining a handover): no body to read
+    if (res.status === 204 || res.status === 205) return { data: undefined as T };
     let env: { success?: boolean; data?: unknown; meta?: Record<string, unknown>; error?: { code?: string; message?: string } } = {};
     try {
       env = await res.json();

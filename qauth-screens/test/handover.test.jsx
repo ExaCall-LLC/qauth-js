@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
-import { QAuthScreens, OrgHandover, MyHandovers, ScreenError } from "../dist/index.js";
+import { QAuthScreens, OrgHandover, MyHandovers, ScreenError, createTransport } from "../dist/index.js";
 import { handoverAr, handoverEn } from "../dist/i18nHandover.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,6 +85,45 @@ describe("MyHandovers (My account's pending item)", () => {
     const el = await render(<QAuthScreens transport={api}><MyHandovers /></QAuthScreens>);
     expect(el.textContent).toContain("second Owner");
     expect(button(el, "Accept")).toBeUndefined();
+  });
+});
+
+// EXA-2033: the real transport over real Responses, no fake transport.
+describe("answers with no body", () => {
+  const json = (data) => new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { "content-type": "application/json" } });
+
+  it("declines a handover that qAuth answers with 204, and reloads the list", async () => {
+    const calls = [];
+    let declined = false;
+    const api = createTransport("/qauth", async (url, init) => {
+      calls.push(`${init.method} ${url}`);
+      if (init.method === "POST") {
+        declined = true;
+        return new Response(null, { status: 204 });
+      }
+      return json(declined ? [] : [{ id: "h9", orgName: "Shop", status: "pending", startedBy: "owner@shop.test", canAccept: true }]);
+    });
+    const el = await render(<QAuthScreens transport={api}><MyHandovers /></QAuthScreens>);
+    await act(async () => { button(el, "Decline").click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(el.textContent).toContain(handoverEn["ho.declined"]);
+    expect(el.textContent).not.toContain("HTTP 204");
+    expect(button(el, "Decline")).toBeUndefined();
+    expect(calls).toEqual(["GET /qauth/v1/me/handovers", "POST /qauth/v1/me/handovers/h9/decline", "GET /qauth/v1/me/handovers"]);
+  });
+
+  it("takes 204 and 205 as success with no data", async () => {
+    for (const status of [204, 205]) {
+      const api = createTransport("/qauth", async () => new Response(null, { status }));
+      await expect(api.send("POST", "/x", {})).resolves.toBeUndefined();
+    }
+  });
+
+  it("still refuses an empty body on any other status, and a broken body", async () => {
+    for (const [status, body] of [[200, null], [200, ""], [201, ""], [202, null], [401, ""], [500, null], [200, "{\"success\":tr"], [502, "<html>"]]) {
+      const api = createTransport("/qauth", async () => new Response(body, { status }));
+      await expect(api.send("POST", "/x", {}), `${status} ${body}`).rejects.toMatchObject({ code: "BAD_RESPONSE", status });
+    }
   });
 });
 

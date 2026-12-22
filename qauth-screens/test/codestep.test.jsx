@@ -1,5 +1,5 @@
 // CodeStep (screens 0.29.0, qAuth EXA-1384): "confirm with a code" around an action the app chose.
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QAuthScreens, CodeStep, ScreenError, createTransport } from "../dist/index.js";
@@ -9,7 +9,9 @@ import { qauthProxy } from "@isdlc.ai/qauth";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const SENT = { id: "cod_8f2", via: "email", to: "a•••@example.com", purpose: "Transfer 500 SAR", expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() };
+// a clock that stands still until a test moves it: the countdown and the minutes never depend on how fast the machine is
+const NOW = Date.parse("2026-01-01T10:00:00Z");
+const SENT = { id: "cod_8f2", via: "email", to: "a•••@example.com", purpose: "Transfer 500 SAR", expiresAt: new Date(NOW + 5 * 60_000).toISOString() };
 
 function transport(send) {
   const calls = [];
@@ -33,7 +35,12 @@ async function render(ui, wait = 20) {
   await act(async () => { await new Promise((r) => setTimeout(r, wait)); });
   return el;
 }
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(NOW);
+});
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   for (const r of mounted.splice(0)) await act(async () => r.unmount());
   document.body.innerHTML = "";
@@ -165,8 +172,39 @@ describe("CodeStep", () => {
     expect(el.querySelector("input")).not.toBe(null); // and it may try again
   });
 
+  it("never shows a second more than the wait, though the clock moves between two readings", async () => {
+    let at = NOW;
+    vi.spyOn(Date, "now").mockImplementation(() => at++); // every reading is a millisecond later than the one before
+    const el = await render(app(transport()).ui);
+    expect(button(el, "Send again in").textContent).toBe("Send again in 30 s");
+  });
+
+  it("a resend that is too soon shows the wait asked for, not one counted from the last tick", async () => {
+    const tr = transport((m, p, b, n) => { if (n > 1) throw new ScreenError(429, "RATE_LIMITED", "wait", null, 12); return SENT; });
+    const el = await render(app(tr).ui);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    vi.setSystemTime(NOW + 30_900); // most of a second since the screen last read the clock
+    await act(async () => button(el, "Send again").click());
+    await settle();
+    expect(button(el, "Send again in").textContent).toBe("Send again in 12 s");
+    expect(plain(el)).toContain("Wait 12 s, then try again.");
+    await act(async () => { vi.advanceTimersByTime(13_000); });
+    expect(button(el, "Send again").disabled).toBe(false);
+    expect(plain(el)).not.toContain("Wait 12 s");
+  });
+
+  it("leaves no timer behind when it goes away: with a code out, or only a wait", async () => {
+    const refused = transport(() => { throw new ScreenError(429, "RATE_LIMITED", "wait", null, 12); });
+    for (const tr of [transport(), refused]) {
+      await render(app(tr).ui);
+      expect(vi.getTimerCount()).toBe(1);
+      const root = mounted.pop();
+      await act(async () => root.unmount());
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
   it("counts the resend wait down and sends again when it is over; a code past its time is not typed into", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const tr = transport((m, p, b, n) => ({ ...SENT, id: "cod_" + n, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString() }));
     const { ui } = app(tr);
     const el = await render(ui);
@@ -187,16 +225,19 @@ describe("CodeStep", () => {
   });
 
   it("a send that is too soon says how long to wait, counts it down, and a person with no way is told plainly", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const tr = transport(() => { throw new ScreenError(429, "RATE_LIMITED", "A code was just sent to this person; wait a moment before asking for another.", null, 12); });
     const { ui } = app(tr);
     const el = await render(ui);
     expect(plain(el)).toContain("Wait 12 s, then try again.");
     expect(plain(el)).not.toContain("A code was just sent"); // qAuth's English is not shown
     expect(button(el, "Send again in 12 s").disabled).toBe(true);
-    // no timer runs before a code is sent: the wait is read from the clock when the person acts
-    await act(async () => { vi.advanceTimersByTime(13_000); });
-    vi.useRealTimers();
+    // no code is out, and the wait is still counted down and ends
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(button(el, "Send again in 7 s").disabled).toBe(true);
+    expect(plain(el)).toContain("Wait 12 s, then try again.");
+    await act(async () => { vi.advanceTimersByTime(7_000); });
+    expect(button(el, "Send a new code").disabled).toBe(false);
+    expect(plain(el)).not.toContain("Wait 12 s"); // nothing left to wait for
     for (const [via, words] of [["email", "We have no verified email address to send a code to."], ["phone", "We have no confirmed phone number to send a code to."]]) {
       const el2 = await render(app(transport(() => { throw new ScreenError(422, "VALIDATION_ERROR", "This person has no verified email that can receive a code now.", { reason: "no_way" }); }), { via }).ui);
       expect(plain(el2), via).toContain(words);

@@ -162,6 +162,18 @@ export interface HandoverStarted {
 export interface OrgLevels {
   orgId: string;
   levels: Record<string, string[]>;
+  /**
+   * The organization's access to the API a level change was made in; absent on a read, and when
+   * it could not be read after the change (`partial`).
+   */
+  apiAccess?: "active" | "pending" | "off";
+  /** Says so when a level was given and the access is not active. */
+  accessNote?: string;
+  /**
+   * The change is stored, but part of this answer could not be read. What is absent is then
+   * unknown, not empty (an app missing from `levels`, `apiAccess`): read the levels again.
+   */
+  partial?: boolean;
 }
 
 export interface Profile {
@@ -229,6 +241,15 @@ export interface NewSubOrg {
    * A wrong value is a 422 with field errors.
    */
   adminPhone?: string;
+  /**
+   * The web or mobile app the first admin's email is sent as (optional, with `adminEmail`).
+   * Your key must be allowed to send as it (403 otherwise; 422 when the id is not one of the
+   * tenant's web or mobile apps). Left out with an organization's key, qAuth picks an app the
+   * key may send as. When it may send as none and an email is due, the answer is 422 and
+   * nothing is created: naming one would not help, the tenant has to open a sign-in app to the
+   * key's organization.
+   */
+  adminAppId?: string;
   /**
    * Levels per API (API id -> ids of that API's own levels), each directly
    * below one of the parent's levels there (new organization model: or below another level
@@ -1369,7 +1390,7 @@ export class OrgClient {
      * person is emailed an invitation that makes them Owner when they accept.
      * 409 `admin_exists` once the child has an admin, 409 `invite_pending`
      * while an invitation waits; 404 for a child that is not a direct child.
-     * With `idempotencyKey` a retry answers the first answer, with no second email.
+     * With `idempotencyKey` a retry by the same key answers the first answer, with no second email.
      *
      * `name`, `language` (`"ar"` | `"en"`) and `phone` (E.164) describe the person, all optional:
      * the email greets them by name and arrives in their language, and a new account gets the
@@ -1381,7 +1402,9 @@ export class OrgClient {
      * address and email channel. Your key must be allowed to send as it: your organization can use
      * the app, and, for a key that names APIs, the app uses every API the key names or calls only
      * APIs the key names (403 otherwise; 422 when the id is not one of the tenant's web or mobile
-     * apps). A resend keeps it unless that app was deleted. Left out, qAuth picks the app.
+     * apps). A resend keeps it, and is refused once that app was deleted (cancel and invite again).
+     * Left out, qAuth picks an app your key may send as; 422 when there is none and an email is
+     * due (the tenant's admins have to open a sign-in app to your organization).
      */
     inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string; appId?: string } = {}): Promise<FirstAdmin> =>
       this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),

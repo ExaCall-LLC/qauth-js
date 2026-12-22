@@ -96,38 +96,55 @@ export function CodeBody({ purpose, via = "email", length = 6, resendAfter = 30,
       alive.current = false;
     };
   }, []);
+  // the clock runs while a code is out, and while a send is refused for a while
+  const waiting = waitUntil > now;
   useEffect(() => {
-    if (!sent || done) return;
+    if (done || (!sent && !waiting)) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [sent, done]);
+  }, [sent, done, waiting]);
+  // one reading of the clock for both: two readings (or an older `now`) show "31 s" for a 30 s wait
+  const holdSending = useCallback((ms: number) => {
+    const from = Date.now();
+    setNow(from), setWaitUntil(from + ms);
+  }, []);
+  // the "wait N s" alert of a refused send goes when the wait does: the button is back
+  const waitAlert = useRef<string | null>(null);
+  useEffect(() => {
+    const said = waitAlert.current;
+    if (waiting || !said) return;
+    waitAlert.current = null;
+    setErr((e) => (e === said ? null : e));
+  }, [waiting]);
 
   const problem = useCallback(
     (e: unknown, sending: boolean): string => {
       const x = e as Partial<ScreenError> & { status?: number; retryAfter?: number };
       if (x?.status === 429) {
         const s = Number.isFinite(x.retryAfter) && (x.retryAfter as number) > 0 ? Math.ceil(x.retryAfter as number) : 0;
-        if (s && sending) setWaitUntil(Date.now() + s * 1000); // the wait before sending again; a check too soon only asks to try once more
-        return s ? t("codeStep.slowIn", { s }) : t("codeStep.slow");
+        const said = s ? t("codeStep.slowIn", { s }) : t("codeStep.slow");
+        if (s && sending) holdSending(s * 1000), (waitAlert.current = said); // the wait before sending again; a check too soon only asks to try once more
+        return said;
       }
       if (sending && x?.status === 422 && (x.data as { reason?: string } | undefined)?.reason === "no_way") return t(via === "phone" ? "codeStep.noWayPhone" : "codeStep.noWayEmail");
       return t(sending ? "codeStep.sendFailed" : "codeStep.checkFailed");
     },
-    [t, via],
+    [t, via, holdSending],
   );
 
   const sendCode = useCallback(async () => {
     setErr(null), setBusy(true), setText("");
+    waitAlert.current = null;
     try {
       const r = await api.send<Sent>("POST", "/v1/codes", { purpose, via, lang: locale });
       if (!alive.current) return;
-      setSent({ ...r, minutes: Math.max(1, Math.round((Date.parse(r.expiresAt) - Date.now()) / MINUTE)) }), setOver(false), setNow(Date.now()), setWaitUntil(Date.now() + Math.max(0, resendAfter) * 1000);
+      setSent({ ...r, minutes: Math.max(1, Math.round((Date.parse(r.expiresAt) - Date.now()) / MINUTE)) }), setOver(false), holdSending(Math.max(0, resendAfter) * 1000);
     } catch (e) {
       if (alive.current) setErr(problem(e, true));
     } finally {
       if (alive.current) setBusy(false);
     }
-  }, [api, purpose, via, locale, resendAfter, problem]);
+  }, [api, purpose, via, locale, resendAfter, problem, holdSending]);
   send.current = sendCode;
 
   useEffect(() => {

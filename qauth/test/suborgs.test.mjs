@@ -72,3 +72,10 @@ test("subOrgs.inviteFirstAdmin sends appId only when named (EXA-1906)", async ()
   assert.deepEqual(q.calls[0].body, { email: "boss@x.test", appId: "app-9" });
   assert.deepEqual(q.calls[1].body, { email: "boss@x.test" });
 });
+
+test("subOrgs.create carries adminAppId (EXA-1915)", async () => {
+  const q = fake({ org: { id: "c1", name: "Acme" }, adminExisting: false });
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q.fetch }).org("p1");
+  await org.subOrgs.create({ name: "Acme", adminEmail: "boss@x.test", adminAppId: "app-9" });
+  assert.deepEqual(q.calls[0].body, { name: "Acme", adminEmail: "boss@x.test", adminAppId: "app-9" });
+});
