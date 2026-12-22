@@ -1376,9 +1376,15 @@ export class OrgClient {
      * name, the preferred language and the phone (saved as not verified; qAuth sends no SMS or
      * call for it). An existing account is never changed. A wrong value is a 422 with field
      * errors; a resend keeps the details.
+     *
+     * `appId` (optional) is the web or mobile app the invitation is sent as: its name, sign-in
+     * address and email channel. Your key must be allowed to send as it: your organization can use
+     * the app, and, for a key that names APIs, the app uses every API the key names or calls only
+     * APIs the key names (403 otherwise; 422 when the id is not one of the tenant's web or mobile
+     * apps). A resend keeps it unless that app was deleted. Left out, qAuth picks the app.
      */
-    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string } = {}): Promise<FirstAdmin> =>
-      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string; appId?: string } = {}): Promise<FirstAdmin> =>
+      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
     /**
      * A new link and seven more days for the child's pending first-admin
      * invitation (emailed to the person only; the old link stops working).

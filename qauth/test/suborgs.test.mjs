@@ -63,3 +63,12 @@ test("subOrgs.inviteFirstAdmin carries the person's name, language and phone; cr
   await org.subOrgs.create({ name: "Acme", adminEmail: "boss@x.test", adminName: "Sara Harbi", adminLanguage: "en", adminPhone: "+966501234821" });
   assert.deepEqual(q.calls[1].body, { name: "Acme", adminEmail: "boss@x.test", adminName: "Sara Harbi", adminLanguage: "en", adminPhone: "+966501234821" });
 });
+
+test("subOrgs.inviteFirstAdmin sends appId only when named (EXA-1906)", async () => {
+  const q = fake({ orgId: "c1", adminExisting: false, invited: true, invitationId: "inv-1" });
+  const org = new QAuth({ baseUrl: "https://qauth.test", apiKey: "qak_x", fetch: q.fetch }).org("p1");
+  await org.subOrgs.inviteFirstAdmin("c1", "boss@x.test", { appId: "app-9" });
+  await org.subOrgs.inviteFirstAdmin("c1", "boss@x.test");
+  assert.deepEqual(q.calls[0].body, { email: "boss@x.test", appId: "app-9" });
+  assert.deepEqual(q.calls[1].body, { email: "boss@x.test" });
+});
