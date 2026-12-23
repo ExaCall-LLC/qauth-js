@@ -7,6 +7,9 @@ import { setup, request, Jar, SITE, REDIRECT, ISSUER, CLIENT } from "./bff-helpe
 
 const cookieLine = (res, name) => res.headers.getSetCookie().find((c) => c.startsWith(name + "=") || (name.endsWith("qauth-flow") && c.startsWith(name + "-")));
 
+// what a sign-in's callback leaves for a second load of it: two entries that expire by themselves
+const CALLBACK_MARKS = 2;
+
 test("login: a PKCE S256 redirect with state and nonce, bound to the browser by a flow cookie", async () => {
   const s = await setup({ secret: "sh" });
   const res = await s.bff.login(request("/auth/login"));
@@ -41,7 +44,8 @@ test("login: only GET, and only known authorize hints", async () => {
   await assert.rejects(s.bff.login(request("/auth/login"), { authorizeParams: { redirect_uri: "https://evil" } }), /may only carry/);
 });
 
-test("sign-in (confidential client): the code is exchanged with the verifier and client secret; a session cookie is set; /me has no token", async () => {
+// an app people sign in to has no secret: one that is set is never sent (EXA-2060)
+test("sign-in with a secret set: it is never sent; a session cookie is set; /me has no token", async () => {
   const s = await setup({ secret: "sh" });
   const res = await s.signIn({ returnTo: "/reports?x=1" });
   assert.equal(res.status, 302);
@@ -55,7 +59,8 @@ test("sign-in (confidential client): the code is exchanged with the verifier and
   assert.equal(call.params.grant_type, "authorization_code");
   assert.equal(call.params.redirect_uri, REDIRECT);
   assert.ok(call.params.code_verifier.length >= 43);
-  assert.equal(call.auth, `Basic ${btoa(`${CLIENT}:sh`)}`);
+  assert.equal(call.auth, undefined);
+  assert.equal(call.params.client_id, CLIENT);
   assert.equal(call.params.client_secret, undefined);
 
   const me = await s.bff.me(request("/auth/me", { jar: s.jar }));
@@ -102,7 +107,12 @@ test("callback: state mismatches are refused and nothing is signed in", async ()
   // the genuine one still works, once
   const good = await s.bff.callback(new Request(SITE + cb.slice(SITE.length), { headers: { cookie: flow } }));
   assert.equal(good.status, 302);
-  await no(cb.slice(SITE.length), flow, "STATE_EXPIRED"); // replay
+  // loaded again by the same browser: on to the page, with no new session (EXA-2251)
+  const again = await s.bff.callback(new Request(SITE + cb.slice(SITE.length), { headers: { cookie: flow } }));
+  assert.equal(again.status, 302);
+  assert.deepEqual(again.headers.getSetCookie(), []);
+  s.clk.advance(61);
+  await no(cb.slice(SITE.length), flow, "STATE_EXPIRED"); // later: a replay
 });
 
 test("callback: an error from qAuth, a missing code and a refused code give no session", async () => {
@@ -234,7 +244,7 @@ test("idle and absolute lifetimes", async () => {
   // idle: nothing for longer than idleSeconds
   s.clk.advance(601);
   assert.equal(await get(), null);
-  assert.equal(s.store.size, 0, "the ended session leaves nothing behind");
+  assert.equal(s.store.size, CALLBACK_MARKS, "the ended session leaves nothing behind");
   // absolute: activity cannot keep it alive forever
   const t = await setup({ bff: { idleSeconds: 600, absoluteSeconds: 1800 } });
   t.fake.expiresIn = 86400;
@@ -288,7 +298,7 @@ test("refresh: qAuth ending the session (invalid_grant) signs the person out her
   for (const r of s.fake.refresh.values()) r.used = true; // the refresh token is no longer good
   s.clk.advance(250);
   assert.equal(await s.bff.getSession(request("/x", { jar: s.jar })), null);
-  assert.equal(s.store.size, 0);
+  assert.equal(s.store.size, CALLBACK_MARKS);
 });
 
 test("refresh: qAuth unreachable keeps the session (503 only once the token ended)", async () => {
@@ -368,7 +378,7 @@ test("logout: POST with the header ends the session and points at qAuth's end-se
   const stale = new Jar();
   stale.m = new Map([["__Host-session", s.jar.m.get("__Host-session")]]);
   assert.equal(await s.bff.getSession(request("/x", { jar: stale })), null);
-  assert.equal(s.store.size, 0);
+  assert.equal(s.store.size, CALLBACK_MARKS);
 });
 
 test("logout: without an end-session address in discovery it only ends the local session", async () => {
@@ -562,7 +572,7 @@ test("a refresh that finishes after logout does not bring the session back", asy
   assert.equal(out.status, 200);
   await pending.catch(() => null);
   assert.equal(await s.bff.getSession(request("/x", { jar: s.jar })), null);
-  assert.equal(s.store.size, 0, "nothing was written back");
+  assert.equal(s.store.size, CALLBACK_MARKS, "nothing was written back");
 });
 
 test("a store with a lock is used for the indexes and the refresh", async () => {
@@ -641,7 +651,7 @@ test("back-channel logout: a store failure while ending sessions leaves the toke
   s.store.delete = async () => {
     throw new Error("store down");
   };
-  await assert.rejects(post(s, t));
+  assert.equal((await post(s, t)).status, 503);
   s.store.delete = del;
   assert.equal((await post(s, t)).status, 200, "the same token works once the store is back");
   assert.equal(await signedIn(s, s.jar), false);

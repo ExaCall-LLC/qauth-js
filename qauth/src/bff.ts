@@ -5,7 +5,6 @@
  *
  *   const bff = createBff({
  *     issuer: "https://acme.qapps.dev", clientId: "web-client-id",
- *     clientSecret: process.env.QAUTH_CLIENT_SECRET,       // leave out for a public client (PKCE only)
  *     redirectUri: "https://portal.example.com/auth/callback",
  *     store,                                                // Redis, a database, ... (MemorySessionStore is dev only)
  *   });
@@ -32,6 +31,10 @@ import {
 
 export { safeReturnTo } from "./bff-util.js";
 
+/** How long a callback's marks are kept (s), and how long a second load of it waits for the first (ms). */
+const CALLBACK_KEEP = 60;
+const CALLBACK_WAIT_MS = 5_000;
+const refused = (error: string) => `qAuth did not sign you in (${error.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40)}).`;
 /** Lifetime of the lock around a back-channel logout token id: longer than the worst case of ending sessions, refresh-lock waits included. */
 const LOGOUT_LOCK_SECONDS = 60;
 /** At most this many sessions per qAuth session and per person; a newer sign-in past it ends the oldest. */
@@ -44,7 +47,11 @@ export interface BffOptions {
   issuer: string;
   /** Your app's client id. */
   clientId: string;
-  /** Your app's client secret (a confidential client). Leave out for a public client: PKCE alone protects the code. */
+  /**
+   * @deprecated Ignored and never sent: an app people sign in to has no secret
+   * (PKCE protects the sign-in), and qAuth refused to revoke the refresh token
+   * at sign-out when one came with the call. Leave it out.
+   */
   clientSecret?: string;
   /** The callback address registered for the app, absolute (https://, or http:// on localhost). Its origin is your site's. */
   redirectUri: string;
@@ -188,6 +195,7 @@ export class Bff {
     if (!this.home) throw new Error("createBff: defaultReturnTo must be a path on your site, like /");
     if (o.errorRedirect !== undefined && !safeReturnTo(o.errorRedirect, "")) throw new Error("createBff: errorRedirect must be a path on your site");
     if (o.postLogoutRedirectUri !== undefined && !secureUrl(o.postLogoutRedirectUri)) throw new Error("createBff: postLogoutRedirectUri must be an absolute https:// address");
+    if (o.clientSecret) console.warn("qauth bff: clientSecret is ignored and never sent: an app people sign in to has no secret. Remove it.");
     this.csrf = (o.csrfHeader ?? "x-qauth-request").toLowerCase();
     const secure = o.cookie?.secure ?? true;
     this.sessionCookie = { name: o.cookie?.name ?? (secure ? "__Host-session" : "session"), path: o.cookie?.path ?? "/", secure, sameSite: o.cookie?.sameSite ?? "Lax" };
@@ -225,7 +233,11 @@ export class Bff {
     const asked = opts.returnTo ?? new URL(req.url).searchParams.get("returnTo");
     const flow: Flow = { verifier: randomToken(32), nonce: randomToken(24), returnTo: safeReturnTo(asked, this.home) };
     const state = randomToken(32);
-    await this.store.set(`f:${await sha256Hex(state)}`, JSON.stringify(flow), 600);
+    try {
+      await this.store.set(`f:${await sha256Hex(state)}`, JSON.stringify(flow), 600);
+    } catch (e) {
+      return this.failure(storeError(e));
+    }
     const u = new URL(d.authorization_endpoint);
     const p = u.searchParams;
     for (const [k, v] of Object.entries(opts.authorizeParams ?? {})) {
@@ -268,18 +280,109 @@ export class Bff {
     if (!/^[A-Za-z0-9_-]{20,128}$/.test(state) || !bound || !sameString(state, bound)) {
       return fail(400, "STATE_MISMATCH", "This sign-in was not started in this browser. Please try again.");
     }
-    const key = `f:${await sha256Hex(state)}`;
-    const raw = await this.store.get(key);
-    await this.store.delete(key); // an attempt works once
+    const h = await sha256Hex(state);
+    const key = `f:${h}`;
+    const marks = { underway: `f:u:${h}`, outcome: `f:o:${h}` };
+    let raw: string | undefined | null;
+    try {
+      raw = await this.store.get(key);
+      if (raw) {
+        // an attempt works once. Said before it is taken: a load that finds the attempt gone finds this
+        await this.mark(marks.underway, "1");
+        raw = await this.take(key);
+      }
+    } catch (e) {
+      return this.failure(storeError(e));
+    }
     let flow: Flow | undefined;
     try {
       flow = raw ? (JSON.parse(raw) as Flow) : undefined;
     } catch {
       flow = undefined;
     }
-    if (!flow) return fail(400, "STATE_EXPIRED", "This sign-in expired or was already used. Please try again.");
+    if (!flow) return this.secondLoad(req, marks, cleared);
+    // the attempt is this load's alone now: a second one waits for what comes of it
+    let signedIn = false;
+    try {
+      const res = await this.exchange(req, flow, cleared);
+      signedIn = res.status === 302 && res.headers.getSetCookie().some((c) => c.startsWith(`${this.sessionCookie.name}=`));
+      if (signedIn) {
+        // `s`: the new session, hashed
+        const id = res.headers.getSetCookie().find((c) => c.startsWith(`${this.sessionCookie.name}=`))!.split(";")[0].split("=")[1];
+        await this.mark(marks.outcome, JSON.stringify({ r: flow.returnTo ?? "", s: await sha256Hex(id) }));
+      }
+      return res;
+    } finally {
+      if (!signedIn) await this.mark(marks.outcome, "{}");
+    }
+  }
+
+  /** A callback's mark. A store that fails here costs a second load its page, nothing else. */
+  private async mark(key: string, value: string): Promise<void> {
+    try {
+      await this.store.set(key, value, CALLBACK_KEEP);
+    } catch {
+      console.warn("qauth bff: the session store failed, so a second load of this sign-in cannot follow it");
+    }
+  }
+
+  /** Read a value and delete it, so that of two callers only one gets it. */
+  private async take(key: string): Promise<string | undefined> {
+    if (this.store.take) return (await this.store.take(key)) ?? undefined;
+    return this.indexed(key, async () => {
+      const v = await this.store.get(key);
+      if (v) {
+        try {
+          await this.store.delete(key);
+        } catch {
+          /* it expires, and qAuth takes a code once */
+        }
+      }
+      return v;
+    });
+  }
+
+  /**
+   * A callback whose attempt another load has: the same browser (its cookie was checked), so where the person wanted
+   * to go, but only if that load signed them in. It sets no session cookie: the session is the first load's to give.
+   */
+  private async secondLoad(req: Request, marks: { underway: string; outcome: string }, cleared: string): Promise<Response> {
+    let keepCookie = false;
+    try {
+      for (const end = Date.now() + CALLBACK_WAIT_MS; ; ) {
+        const raw = await this.store.get(marks.outcome);
+        if (raw) {
+          const { r, s } = JSON.parse(raw) as { r?: unknown; s?: unknown };
+          if (typeof r === "string") {
+            // an earlier session on this browser that still works (ending it may have failed): not sent on into it
+            const old = await this.load(req, true);
+            if (old && old.h !== s) break;
+            return new Response(null, { status: 302, headers: { location: safeReturnTo(r, this.home), "cache-control": "no-store" } });
+          }
+          break;
+        }
+        if (!(await this.store.get(marks.underway)) || req.signal.aborted) break;
+        if (Date.now() > end) {
+          keepCookie = true; // still running: a reload can still find the outcome
+          break;
+        }
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+    } catch (e) {
+      return this.failure(storeError(e));
+    }
+    const err = new URL(req.url).searchParams.get("error");
+    const kept = keepCookie ? undefined : cleared;
+    if (err) return this.signInFailed(400, "SIGN_IN_REFUSED", refused(err), kept);
+    return this.signInFailed(400, "STATE_EXPIRED", "This sign-in expired or was already used. Please try again.", kept);
+  }
+
+  private async exchange(req: Request, flow: Flow, cleared: string): Promise<Response> {
+    const q = new URL(req.url).searchParams;
+    const cookies = parseCookies(req.headers.get("cookie"));
+    const fail = (status: number, code: string, message: string) => this.signInFailed(status, code, message, cleared);
     const err = q.get("error");
-    if (err) return fail(400, "SIGN_IN_REFUSED", `qAuth did not sign you in (${err.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40)}).`);
+    if (err) return fail(400, "SIGN_IN_REFUSED", refused(err));
     const code = q.get("code");
     if (!code || code.length > 2048) return fail(400, "BAD_CALLBACK", "The sign-in answer has no code.");
     let tokens: Record<string, unknown>;
@@ -306,7 +409,10 @@ export class Bff {
     if (typeof claims.sub !== "string" || !claims.sub) return fail(400, "ID_TOKEN_REFUSED", "The ID token names no person.");
     // session fixation: whatever session cookie the browser sent is ended, and a new id is made
     const old = cookies.get(this.sessionCookie.name);
-    if (old && SESSION_ID.test(old)) await this.end(await sha256Hex(old));
+    if (old && SESSION_ID.test(old)) {
+      // the sign-in goes on either way: a new id is made
+      await this.end(await sha256Hex(old)).catch(() => console.warn("qauth bff: the session store failed, so the old session was not ended at sign-in"));
+    }
     const now = this.nowMs();
     const rec: Rec = {
       v: 1, sub: claims.sub, iss: this.issuer, sid: typeof claims.sid === "string" && claims.sid ? claims.sid : undefined,
@@ -315,7 +421,11 @@ export class Bff {
       idt: tokens.id_token as string, created: now, absExp: now + this.absolute * 1000,
     };
     const id = randomToken(32);
-    await this.create(await sha256Hex(id), rec);
+    try {
+      await this.create(await sha256Hex(id), rec);
+    } catch (e) {
+      return this.failure(storeError(e));
+    }
     const h = new Headers({ location: safeReturnTo(flow.returnTo, this.home), "cache-control": "no-store" });
     h.append("set-cookie", setCookie(this.sessionCookie, id, this.absolute));
     h.append("set-cookie", cleared);
@@ -387,17 +497,24 @@ export class Bff {
     if (req.method !== "POST") return errorJson(405, "METHOD_NOT_ALLOWED", "Method not allowed.", { allow: "POST" });
     if (req.headers.get(this.csrf) !== "1") return errorJson(403, "FORBIDDEN", `Missing the ${this.csrf} header.`);
     let l: { h: string; rec: Rec } | null;
+    let revoked = false;
     try {
       l = await this.load(req, true);
       if (l) {
-        // the record is read again under the refresh queue and lock, so a refresh that just rotated the refresh token is the one revoked
-        l.rec = (await this.endRec(l.h)) ?? l.rec;
+        // the record is read again under the refresh queue and lock, so a refresh that just rotated the refresh token is the one revoked.
+        // It is revoked as soon as the record is gone, before the tidying up: a store that hangs there can't delay it.
+        const last = await this.endRec(l.h, async (rec) => {
+          if (!rec.rt) return;
+          revoked = true;
+          await this.revoke(rec.rt);
+        });
+        l.rec = last ?? l.rec;
       }
     } catch (e) {
       // the store could not be read or written: nothing is claimed ended, and the cookie stays
       return this.failure(storeError(e));
     }
-    if (l?.rec.rt) await this.revoke(l.rec.rt);
+    if (!revoked && l?.rec.rt) await this.revoke(l.rec.rt);
     let redirectTo = this.home;
     try {
       const d = await this.discovery();
@@ -453,13 +570,18 @@ export class Bff {
     const jkey = `j:${await sha256Hex(`${this.issuer}\n${jti}`)}`;
     // the token id is recorded only after the sessions ended: a store failure answers an error and the retry of the same token still works.
     // The lock outlives the worst case of ending sessions (each may wait for a refresh lock of up to 30 s)
-    const seen = await this.indexed(jkey, async () => {
-      if ((await this.store.get(jkey)) !== undefined) return true;
-      if (sid) await this.endBySid(sid, sub);
-      else await this.endBySub(sub!);
-      await this.store.set(jkey, "1", this.bcMaxAge * 2 + this.leeway);
-      return false;
-    }, LOGOUT_LOCK_SECONDS);
+    let seen: boolean;
+    try {
+      seen = await this.indexed(jkey, async () => {
+        if ((await this.store.get(jkey)) !== undefined) return true;
+        if (sid) await this.endBySid(sid, sub);
+        else await this.endBySub(sub!);
+        await this.store.set(jkey, "1", this.bcMaxAge * 2 + this.leeway);
+        return false;
+      }, LOGOUT_LOCK_SECONDS);
+    } catch (e) {
+      return this.failure(storeError(e));
+    }
     if (seen) return bad("This logout token was already used.");
     return new Response(null, { status: 200, headers: { "cache-control": "no-store" } });
   }
@@ -498,16 +620,17 @@ export class Bff {
     return (this.o.now?.() ?? new Date()).getTime();
   }
 
-  private signInFailed(status: number, code: string, message: string, clearFlow: string): Response {
+  /** `clearFlow` undefined: the attempt's cookie is left as it is. */
+  private signInFailed(status: number, code: string, message: string, clearFlow: string | undefined): Response {
     if (this.o.errorRedirect) {
       // error= goes into the query, before any #fragment
       const u = new URL(safeReturnTo(this.o.errorRedirect, "/"), "https://placeholder.invalid");
       u.searchParams.set("error", code);
       const h = new Headers({ location: u.pathname + u.search + u.hash, "cache-control": "no-store" });
-      h.append("set-cookie", clearFlow);
+      if (clearFlow) h.append("set-cookie", clearFlow);
       return new Response(null, { status: 302, headers: h });
     }
-    return errorJson(status, code, message, { "set-cookie": clearFlow });
+    return errorJson(status, code, message, clearFlow ? { "set-cookie": clearFlow } : {});
   }
 
   private failure(e: unknown): Response {
@@ -541,32 +664,27 @@ export class Bff {
     return d;
   }
 
-  /** RFC 7009: tell qAuth the refresh token is finished (best effort: logout never waits on it or fails because of it). */
+  /** RFC 7009: tell qAuth the refresh token is finished (best effort: logout never waits long on it or fails because of it, but says so in the log). */
   private async revoke(rt: string): Promise<void> {
+    const failed = (why: string) => console.warn(`qauth bff: the refresh token was not revoked at sign-out: ${why}`);
     try {
       const d = await this.discovery();
       if (!d.revocation_endpoint) return;
-      const body = new URLSearchParams({ token: rt, token_type_hint: "refresh_token" });
-      const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
-      if (this.o.clientSecret) headers.authorization = `Basic ${btoa(`${formEncode(this.o.clientId)}:${formEncode(this.o.clientSecret)}`)}`;
-      else body.set("client_id", this.o.clientId);
+      const body = new URLSearchParams({ token: rt, token_type_hint: "refresh_token", client_id: this.o.clientId });
+      const headers = { "content-type": "application/x-www-form-urlencoded" };
       const res = await this.f(d.revocation_endpoint, { method: "POST", headers, body: body.toString(), redirect: "manual", signal: AbortSignal.timeout(Math.min(this.timeout, 3000)) });
       await res.body?.cancel().catch(() => undefined);
+      if (!res.ok) failed(`qAuth answered HTTP ${res.status}`);
     } catch {
-      /* best effort */
+      failed("qAuth could not be reached"); // never the error itself: it may carry what was sent
     }
   }
 
   /** A call to the token endpoint, with the client's authentication. */
   private async tokenCall(params: Record<string, string>): Promise<{ status: number; json: Record<string, unknown> }> {
     const d = await this.discovery();
-    const body = new URLSearchParams(params);
-    const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
-    if (this.o.clientSecret) {
-      headers.authorization = `Basic ${btoa(`${formEncode(this.o.clientId)}:${formEncode(this.o.clientSecret)}`)}`;
-    } else {
-      body.set("client_id", this.o.clientId);
-    }
+    const body = new URLSearchParams({ ...params, client_id: this.o.clientId });
+    const headers = { "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
     const res = await this.f(d.token_endpoint, { method: "POST", headers, body: body.toString(), redirect: "manual", signal: AbortSignal.timeout(this.timeout) });
     let json: Record<string, unknown> = {};
     try {
@@ -622,14 +740,24 @@ export class Bff {
       try {
         return await fn();
       } finally {
-        await release?.();
+        await this.unlock(release);
       }
     });
   }
 
-  private async readList(k: string): Promise<string[]> {
+  /** Give a store lock back. A release that fails doesn't undo what was done under the lock, which ends by its own lifetime. */
+  private async unlock(release?: () => void | Promise<void>): Promise<void> {
     try {
-      const v = JSON.parse((await this.store.get(k)) ?? "[]");
+      await release?.();
+    } catch {
+      console.warn("qauth bff: a session store lock was not released");
+    }
+  }
+
+  private async readList(k: string): Promise<string[]> {
+    const raw = (await this.store.get(k)) ?? "[]"; // a store that fails is not an empty list
+    try {
+      const v = JSON.parse(raw);
       return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
     } catch {
       return [];
@@ -661,24 +789,51 @@ export class Bff {
   }
 
   /** `end`, answering the record as it was when it ended (null when already gone): the one to revoke, whatever a refresh did meanwhile. */
-  private endRec(h: string): Promise<Rec | null> {
+  private endRec(h: string, onGone?: (rec: Rec) => Promise<void>): Promise<Rec | null> {
     return this.queue.run(`refresh:${h}`, async () => {
       // another instance's refresh holds this lock: wait for it, so it can't bring the session back
       const release = this.store.lock ? await this.store.lock(`lock:${h}`, 30) : undefined;
       try {
         const rec = await this.readRec(h);
-        await this.destroy(h, rec);
+        await this.destroy(h, rec, onGone);
         return rec;
       } finally {
-        await release?.();
+        await this.unlock(release);
       }
     });
   }
 
-  private async destroy(h: string, rec?: Rec | null): Promise<void> {
+  /**
+   * Delete a session. Once its record is gone the session is over: a failure
+   * before that throws (nothing has ended, try again), and what is left to tidy
+   * up after it never does, so sign-out goes on to revoke the refresh token.
+   * A delete that reports a failure may still have happened, so the record is
+   * read again. `onGone` runs once it is gone, before the tidying up.
+   * A list entry left behind is skipped by back-channel logout.
+   */
+  private async destroy(h: string, rec?: Rec | null, onGone?: (rec: Rec) => Promise<void>): Promise<void> {
     rec ??= await this.readRec(h);
-    await this.store.delete(`s:${h}`);
-    await this.store.delete(`seen:${h}`);
+    try {
+      await this.store.delete(`s:${h}`);
+    } catch (e) {
+      let left: string | undefined;
+      try {
+        left = await this.store.get(`s:${h}`);
+      } catch {
+        throw e; // can't tell: nothing is claimed ended
+      }
+      if (left) throw e;
+      console.warn("qauth bff: the session store reported a failure, but the session is deleted");
+    }
+    if (rec) await onGone?.(rec);
+    const tidy = async (fn: () => unknown) => {
+      try {
+        await fn();
+      } catch {
+        console.warn("qauth bff: the session ended, but the store failed while tidying up after it");
+      }
+    };
+    await tidy(() => this.store.delete(`seen:${h}`));
     if (!rec) return;
     const drop = async (k: string) =>
       this.indexed(k, async () => {
@@ -686,8 +841,9 @@ export class Bff {
         if (rest.length) await this.store.set(k, JSON.stringify(rest), this.absolute);
         else await this.store.delete(k);
       });
-    if (rec.sid) await drop(`sid:${await sha256Hex(`${rec.iss}\n${rec.sid}`)}`);
-    await drop(`sub:${await sha256Hex(`${rec.iss}\n${rec.sub}`)}`);
+    const { iss, sid, sub } = rec;
+    if (sid) await tidy(async () => drop(`sid:${await sha256Hex(`${iss}\n${sid}`)}`));
+    await tidy(async () => drop(`sub:${await sha256Hex(`${iss}\n${sub}`)}`));
   }
 
   private async endBySid(sid: string, sub?: string): Promise<void> {
@@ -753,7 +909,7 @@ export class Bff {
         }
         return this.refreshFailed(h, rec, stillGood, new Error(`token endpoint answered HTTP ${r.status}`));
       } finally {
-        await release?.();
+        await this.unlock(release);
       }
     });
   }
@@ -767,10 +923,6 @@ export class Bff {
 }
 
 const SESSION_ID = /^[A-Za-z0-9_-]{43}$/;
-
-function formEncode(s: string): string {
-  return encodeURIComponent(s).replace(/%20/g, "+");
-}
 
 function expiresIn(t: Record<string, unknown>): number {
   const n = Number(t.expires_in);
@@ -797,5 +949,6 @@ function sessionOf(r: Rec): BffSession {
 /** A failure of the session store, as the 503 the page can retry. */
 function storeError(e: unknown): QAuthError {
   if (e instanceof QAuthError) return e;
+  console.warn("qauth bff: the session store failed"); // never the error itself: it may name keys or values
   return new QAuthError(503, "STORE_UNAVAILABLE", "The session store is not available. Please try again.", undefined, undefined, undefined, { cause: e });
 }

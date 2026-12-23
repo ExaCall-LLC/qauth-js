@@ -412,6 +412,19 @@ export interface SecondStepWay {
   preferred: boolean;
 }
 
+/** An app named in an answer about sign-in access. */
+export interface AccessApp {
+  appId: string;
+  name: string;
+}
+
+/** The member an invitation gave access to. */
+export interface InvitedMember {
+  id: string;
+  login: string;
+  name?: string;
+}
+
 export interface AddedMember {
   user: { id: string; login: string; email?: string };
   /** Set only when a NEW account was created and invite was false: show it once. */
@@ -420,6 +433,14 @@ export interface AddedMember {
   existing: boolean;
   /** An invitation email went out through your channel. */
   invited?: boolean;
+  /** An invitation made without an email channel: the link comes back once, to hand to the person. */
+  acceptUrl?: string;
+  /** The organization they join when they accept. */
+  joinsOrgId?: string;
+  /** Limited apps of the roles given that the person was let in to. */
+  accessAdded?: AccessApp[];
+  /** Those the caller may not add them to (an Owner does). */
+  accessNotAdded?: AccessApp[];
 }
 
 /** An organization's white-label sign-in look (logo, colours, light or dark, language) and its design. */
@@ -575,6 +596,13 @@ export interface SentInvitation {
   sent: boolean;
   /** Only with send=false. Shown once; whoever has it can accept. */
   acceptUrl?: string;
+  /** `"access_given"`: the person is already a member and was given access to the app, so there is no invitation. */
+  outcome?: "invited" | "access_given";
+  member?: InvitedMember;
+  accessGiven?: boolean;
+  notified?: boolean;
+  apps?: string[];
+  accessNotAdded?: AccessApp[];
 }
 
 export interface SSOConnection {
@@ -1374,7 +1402,10 @@ export class OrgClient {
      * The child with your own id for it (the `externalId` it was created
      * with): a list of one, or empty. Only what `list` shows you.
      */
-    byExternalId: (externalId: string): Promise<Page<Org>> => this.t.list(this.p("/suborgs"), { externalId }),
+    byExternalId: async (externalId: string): Promise<Page<Org>> => {
+      requireExternalId(externalId);
+      return this.t.list(this.p("/suborgs"), { externalId });
+    },
     /**
      * With `idempotencyKey` (one you make per creation, 1 to 255 printable
      * characters) a retry is safe: the same key and request within qAuth's
@@ -2150,14 +2181,205 @@ export interface StartVerificationOptions {
   locale?: "en" | "ar";
 }
 
+/** An organization for your tenant to create. */
+export interface NewOrg extends NewSubOrg {
+  /** The account pool it uses; left out: your tenant's default. */
+  directoryId?: string;
+  /** An organization of your own staff. */
+  isInternal?: boolean;
+}
+
+/** An organization just created by your tenant. */
+export interface CreatedOrg extends CreatedSubOrg {
+  invitationId?: string;
+  expiresAt?: string;
+  /** It has no admin yet. */
+  noAdmin?: boolean;
+  warnings?: string[];
+}
+
+/** One of an API's levels. */
+export interface ApiLevel {
+  id: string;
+  tenantId: string;
+  apiId: string;
+  name: string;
+  depth: number;
+  isInternal: boolean;
+  createdAt: string;
+  orgs: number;
+  permissions: number;
+  roles: number;
+  adminRoleId?: string;
+}
+
+/** A person in an organization: name them with `userId` (their access token's `sub`) or `email`, exactly one. */
+export type AccessQuery = { orgId: string; permission?: string } & ({ userId: string; email?: never } | { email: string; userId?: never });
+
+/** What a person holds in an API, in one organization, now. */
+export interface AccessCheck {
+  /** They hold the `permission` asked about. */
+  allowed: boolean;
+  roles: string[];
+  permissions: string[];
+  orgPermissions: string[];
+  /** Roles they hold only because they own the organization. */
+  viaOwner?: string[];
+  /** Why they hold nothing, or not this permission. */
+  reason?: string;
+  deactivated: boolean;
+}
+
+/** Removing a member: `removed` false with `pending` set means nothing changed yet, a second Owner has to approve it. */
+export interface MemberRemoval {
+  removed: boolean;
+  pending?: { id: string; [k: string]: unknown };
+}
+
+/** An empty external id would be left out of the request and match everything. */
+function requireExternalId(externalId: string): void {
+  if (!externalId) throw new QAuthError(400, "VALIDATION_ERROR", "The external id is empty.");
+}
+
+/** Giving roles: `accessAdded` are the limited apps the person was let in to, `accessNotAdded` those the caller may not add them to (an Owner does). */
+export interface RolesUpdated {
+  updated: boolean;
+  accessAdded?: AccessApp[];
+  accessNotAdded?: AccessApp[];
+}
+
+/** One organization of your tenant, from `BackendClient.org`. */
+export class BackendOrgClient {
+  constructor(private readonly t: Transport, readonly id: string) {}
+
+  private p(rest = "") {
+    return `/tenant/orgs/${seg(this.id)}${rest}`;
+  }
+
+  get(): Promise<Org> {
+    return this.t.call("GET", this.p());
+  }
+  rename(name: string): Promise<Org> {
+    return this.t.call("PUT", this.p(), { name });
+  }
+  /** Your own id for it (`""` clears it). */
+  setExternalId(externalId: string): Promise<Org> {
+    return this.t.call("PUT", this.p("/external-id"), { externalId });
+  }
+  /** Its levels in each API. */
+  levels(): Promise<OrgLevels> {
+    return this.t.call("GET", this.p("/levels"));
+  }
+  setLevels(apiId: string, levelIds: string[]): Promise<OrgLevels> {
+    return this.t.call("PUT", this.p(`/levels/${seg(apiId)}`), { levelIds });
+  }
+  /** Every role of the organization. */
+  async givableRoles(): Promise<GivableRole[]> {
+    return (await this.t.call<{ roles: GivableRole[] }>("GET", this.p("/givable-roles"))).roles;
+  }
+  /** Name the first admin of an organization that has none. This route takes no idempotency key. */
+  inviteFirstAdmin(email: string, opts: { name?: string; language?: "ar" | "en"; phone?: string; appId?: string } = {}): Promise<FirstAdmin> {
+    return this.t.call("POST", this.p("/admins"), { email, invite: true, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId });
+  }
+  /** Send the pending first-admin invitation again, with a new link. */
+  resendFirstAdmin(): Promise<FirstAdmin> {
+    return this.t.call("POST", this.p("/admins/invitation/resend"));
+  }
+  cancelFirstAdmin(): Promise<{ removed: boolean }> {
+    return this.t.call("DELETE", this.p("/admins/invitation"));
+  }
+
+  readonly members = {
+    list: (): Promise<Page<Member>> => this.t.list(this.p("/members")),
+    add: (m: NewMember): Promise<AddedMember> => this.t.call("POST", "/tenant/users", { ...m, orgId: this.id }),
+    /** Replace the person's roles in every space at once (ids from `givableRoles()`). */
+    setRoles: (userId: string, roleIds: string[]): Promise<RolesUpdated> =>
+      this.t.call("PUT", this.p(`/members/${seg(userId)}/roles`), { roleIds }),
+    /** Read the answer: taking out an Owner may wait for a second Owner. */
+    remove: (userId: string): Promise<MemberRemoval> => this.t.call("DELETE", this.p(`/members/${seg(userId)}`)),
+  };
+
+  readonly invitations = {
+    list: (): Promise<Page<Invitation>> => this.t.list(this.p("/invitations")),
+    create: (i: NewInvitation): Promise<SentInvitation> => this.t.call("POST", this.p("/invitations"), i),
+    resend: (invitationId: string, opts: { send?: boolean } = {}): Promise<SentInvitation> =>
+      this.t.call("POST", this.p(`/invitations/${seg(invitationId)}/resend`), opts),
+    revoke: (invitationId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", this.p(`/invitations/${seg(invitationId)}`)),
+  };
+
+  /** Who holds which roles of one API in this organization. */
+  readonly assignments = {
+    list: (apiId: string): Promise<Page<PersonRoles>> => this.t.list(this.p("/app-roles"), { app: apiId }),
+    set: (a: { apiId: string; userId: string; roleIds: string[] }): Promise<RolesUpdated> =>
+      this.t.call("PUT", this.p("/app-roles"), { appId: a.apiId, userId: a.userId, roleIds: a.roleIds }),
+  };
+
+  readonly subOrgs = {
+    list: (): Promise<Page<Org>> => this.t.list(this.p("/suborgs")),
+    /** The direct child with your own id for it (404 when none): an external id is unique in your tenant. */
+    byExternalId: async (externalId: string): Promise<Org> => {
+      requireExternalId(externalId);
+      const found = (await this.t.list<Org>(this.p("/suborgs"), { externalId })).items[0];
+      if (!found) throw new QAuthError(404, "RESOURCE_NOT_FOUND", "No child organization has this external id.");
+      return found;
+    },
+    /** With `idempotencyKey` a retry answers the same child. */
+    create: (s: NewSubOrg, opts: { idempotencyKey?: string } = {}): Promise<CreatedOrg> =>
+      this.t.call("POST", this.p("/suborgs"), s, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+  };
+}
+
 /**
- * Your app's backend acting with a management token (qak_...) that carries
- * "tenant.verifications": it sends one-time codes and checks them. The token
- * opens nothing else. What a code protects, and how often you ask, is up to
- * your app.
+ * Your app's backend acting with a management token (qak_...): one-time codes
+ * (`tenant.verifications`) and the tenant API: organizations, members,
+ * invitations, roles, API levels and `checkAccess`. Each method is one route; what
+ * it needs is a right on the token (`tenant.read` to read, `tenant.orgs`,
+ * `tenant.people`, `tenant.apps`). Nothing here makes a key or a token.
  */
 export class BackendClient {
   constructor(private readonly t: Transport) {}
+
+  /** Your tenant's organizations. */
+  readonly orgs = {
+    list: (): Promise<Page<Org>> => this.t.list("/tenant/orgs"),
+    create: (o: NewOrg): Promise<CreatedOrg> => this.t.call("POST", "/tenant/orgs", o),
+    /** The organization with your own id for it (404 when none). */
+    byExternalId: async (externalId: string): Promise<Org> => {
+      requireExternalId(externalId);
+      return this.t.call("GET", `/tenant/orgs-by-external-id/${seg(externalId)}`);
+    },
+  };
+
+  /** One organization of your tenant. */
+  org(orgId: string): BackendOrgClient {
+    return new BackendOrgClient(this.t, orgId);
+  }
+
+  /** Your apps' permissions and roles (`apiId` is the API's id). */
+  readonly roles = {
+    permissions: (apiId: string): Promise<Page<Permission>> => this.t.list(`/tenant/apps/${seg(apiId)}/permissions`),
+    /** The API's roles; with `orgId`, also the roles that organization made for itself. */
+    list: (apiId: string, opts: { orgId?: string } = {}): Promise<Page<AppRole>> => this.t.list(`/tenant/apps/${seg(apiId)}/roles`, { org: opts.orgId }),
+    create: (apiId: string, r: RoleSpec): Promise<AppRole> => this.t.call("POST", `/tenant/apps/${seg(apiId)}/roles`, r),
+    update: (roleId: string, r: RoleSpec): Promise<AppRole> => this.t.call("PUT", `/tenant/app-roles/${seg(roleId)}`, r),
+    remove: (roleId: string): Promise<{ removed: boolean }> => this.t.call("DELETE", `/tenant/app-roles/${seg(roleId)}`),
+  };
+
+  /** An API's levels. */
+  apiLevels(apiId: string): Promise<Page<ApiLevel>> {
+    return this.t.list(`/tenant/apps/${seg(apiId)}/levels`);
+  }
+
+  /**
+   * What a person holds in an API now, in one organization: whether they still
+   * hold a permission before you act on their approval, or who may be named an
+   * approver. Name the person with `userId` (their access token's `sub`) or
+   * `email`, exactly one. Never cached. Needs `tenant.read`.
+   */
+  async checkAccess(apiId: string, q: AccessQuery): Promise<AccessCheck> {
+    const d = await this.t.call<AccessCheck>("POST", `/tenant/apps/${seg(apiId)}/check`, q);
+    return { ...d, allowed: d.allowed === true, deactivated: d.deactivated === true };
+  }
 
   /**
    * Sends a code to a phone or an email by a way, with qAuth's built-in

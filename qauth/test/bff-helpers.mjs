@@ -9,7 +9,7 @@ export const SITE = "https://portal.example.com";
 export const REDIRECT = `${SITE}/auth/callback`;
 export { ISSUER, CLIENT };
 
-export async function idp({ secret } = {}) {
+export async function idp() {
   const iss = await fakeIssuer();
   iss.setDiscovery({
     authorization_endpoint: `${ISSUER}/oauth/v2/authorize`,
@@ -25,9 +25,9 @@ export async function idp({ secret } = {}) {
     const auth = init.headers.authorization ?? init.headers.Authorization;
     x.tokenCalls.push({ params: Object.fromEntries(p), auth });
     const err = (status, error) => Response.json({ error }, { status });
-    if (secret) {
-      if (auth !== `Basic ${btoa(`${CLIENT}:${secret}`)}`) return err(401, "invalid_client");
-    } else if (p.get("client_id") !== CLIENT) return err(400, "invalid_client");
+    // an app people sign in to: the client's name comes from the form or from Basic, and no secret is checked
+    const id = auth?.startsWith("Basic ") ? atob(auth.slice(6)).split(":")[0] : p.get("client_id");
+    if (id !== CLIENT) return err(400, "invalid_client");
     if (p.get("grant_type") === "authorization_code") {
       const c = x.codes.get(p.get("code"));
       x.codes.delete(p.get("code"));
@@ -52,6 +52,25 @@ export async function idp({ secret } = {}) {
       return Response.json(await x.mint(r.sub, r.sid, null, r.family));
     }
     return err(400, "unsupported_grant_type");
+  });
+  // as qAuth answers for an app people sign in to: it has no secret, so Basic is
+  // refused here; a revoked refresh token takes its whole sign-in with it.
+  // The discovery document names this address only after x.offerRevocation().
+  x.revoked = [];
+  x.failRevoke = false;
+  iss.route(`${ISSUER}/oauth/v2/revoke`, async (_url, init) => {
+    const p = new URLSearchParams(String(init.body));
+    const auth = init.headers.authorization ?? init.headers.Authorization;
+    if (auth || p.get("client_id") !== CLIENT) return Response.json({ error: "invalid_client" }, { status: 401 });
+    if (x.failRevoke) return Response.json({ error: "server_error" }, { status: 500 });
+    x.revoked.push(p.get("token"));
+    const r = x.refresh.get(p.get("token"));
+    if (r) for (const v of x.refresh.values()) if (v.family === r.family) v.used = true;
+    return new Response(null, { status: 200 });
+  });
+  x.offerRevocation = () => iss.setDiscovery({
+    authorization_endpoint: `${ISSUER}/oauth/v2/authorize`, token_endpoint: `${ISSUER}/oauth/v2/token`,
+    revocation_endpoint: `${ISSUER}/oauth/v2/revoke`, end_session_endpoint: `${ISSUER}/oidc/v1/end_session`,
   });
   x.mint = async (sub, sid, nonce, family = randomUUID()) => {
     const rt = `rt-${randomUUID()}`;
@@ -109,7 +128,7 @@ export function request(path, { method = "GET", jar, headers = {}, body } = {}) 
 }
 
 export async function setup({ secret, bff: bffOpts = {}, idpOpts } = {}) {
-  const fake = await idp({ secret, ...idpOpts });
+  const fake = await idp(idpOpts);
   const clk = clock();
   const store = new MemorySessionStore({ now: clk.ms });
   const bff = createBff({

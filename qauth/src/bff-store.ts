@@ -16,11 +16,25 @@
  * backend, and encrypt it at rest where your platform can.
  */
 export interface SessionStore {
-  /** The value, or undefined when there is none or it expired. */
+  /**
+   * The value, or undefined when there is none or it expired. When it fails it
+   * must reject, never resolve undefined, and it must read from the primary,
+   * not from a replica that may lag: sign-out reads a record again to tell
+   * whether a delete that failed was applied.
+   */
   get(key: string): Promise<string | undefined> | string | undefined;
   /** Save the value; it disappears after `ttlSeconds`. */
   set(key: string, value: string, ttlSeconds: number): Promise<void> | void;
   delete(key: string): Promise<void> | void;
+  /**
+   * Optional: the value and its deletion in one step (Redis GETDEL, SQL
+   * DELETE ... RETURNING), so of two callers only one gets it. The BFF takes a
+   * sign-in attempt with it when its callback is loaded, so that the code is
+   * sent once. Without it the BFF reads and deletes under `lock`; with neither,
+   * only within one process, and two instances can still both send the code when
+   * the callback is loaded twice at once.
+   */
+  take?(key: string): Promise<string | undefined> | string | undefined;
   /**
    * Optional, for several instances: hold a lock on `key` (at most
    * `ttlSeconds`) and resolve to its release. The BFF refreshes a session's
@@ -73,6 +87,11 @@ export class MemorySessionStore implements SessionStore {
   }
   delete(key: string): void {
     this.m.delete(key);
+  }
+  take(key: string): string | undefined {
+    const v = this.get(key);
+    this.m.delete(key);
+    return v;
   }
   /** Entries held (tests). */
   get size(): number {

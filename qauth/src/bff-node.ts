@@ -16,10 +16,21 @@
  * TLS connection this server terminates: there a cut answer closes like a whole
  * one. Headers go out before the body's first byte. The returned promise never
  * rejects.
+ *
+ * A handler that cancels the request body (a forwarder does when it is over the
+ * size limit), or refuses a request (400 and above) before all of it arrived,
+ * still gets its answer to the browser: the answer is sent, a little more of the
+ * request is read and thrown away, and the connection is closed, after at most
+ * two seconds whatever the browser does (unless it goes on sending far beyond the
+ * limit, the answer reaches it). Below 400, an answer longer than those two
+ * seconds after a cancel is cut off.
  */
 interface NodeIn extends AsyncIterable<Uint8Array> {
   method?: string;
   url?: string;
+  /** node:http: the whole request has arrived. */
+  complete?: boolean;
+  httpVersionMajor?: number;
   headers: Record<string, string | string[] | undefined>;
   destroy(err?: Error): unknown;
 }
@@ -97,10 +108,13 @@ function drained(nres: NodeOut): Promise<void> {
 }
 
 /** Send the answer's body. It is ended only when all of it was written; on any other way out the stream is cancelled and the connection destroyed. */
-async function send(nres: NodeOut, res: Response, head: boolean, gone: AbortSignal): Promise<void> {
+async function send(nres: NodeOut, res: Response, head: boolean, gone: AbortSignal, before?: () => Promise<void>): Promise<void> {
   const left = () => gone.aborted || nres.destroyed === true;
   if (head || !res.body) {
     discard(res.body); // a HEAD answer has no body: don't read (or wait for) one
+    // with nothing to write, only this sends the answer before the wait, which may end by closing the connection
+    if (before && !left()) nres.flushHeaders?.();
+    await before?.();
     if (!left()) nres.end();
     return;
   }
@@ -121,7 +135,10 @@ async function send(nres: NodeOut, res: Response, head: boolean, gone: AbortSign
       }
       if (!nres.write(value) && !left()) await drained(nres);
     }
-    if (complete) nres.end();
+    if (complete) {
+      await before?.();
+      if (!left()) nres.end();
+    }
   } finally {
     gone.removeEventListener("abort", stop);
     if (!complete) {
@@ -131,6 +148,82 @@ async function send(nres: NodeOut, res: Response, head: boolean, gone: AbortSign
   }
 }
 
+/** After an answer to a request whose body was cancelled: how much more of it is read, and how long the connection stays. */
+const LINGER_BYTES = 1 << 20;
+const LINGER_MS = 2_000;
+
+/**
+ * Read and drop what the browser is still sending, so that closing does not reset the connection before the answer
+ * is read. Past LINGER_BYTES nothing more is read. Returns when the request has ended or the connection has closed;
+ * the deadline closes it.
+ */
+async function linger(nres: NodeOut, rest: AsyncIterator<Uint8Array>, over: Promise<void>): Promise<void> {
+  if (nres.destroyed) return;
+  let done = () => {};
+  const closed = new Promise<void>((ok) => (done = ok));
+  nres.once("close", done);
+  const read = async () => {
+    for (let n = 0; n <= LINGER_BYTES; ) {
+      const r = await rest.next();
+      if (r.done) return;
+      n += r.value.byteLength;
+    }
+    await closed;
+  };
+  try {
+    await Promise.race([read().catch(() => closed), closed, over]);
+  } finally {
+    nres.removeListener("close", done);
+  }
+}
+
+/** The whole of an answer's body; reading stops, and the stream is cancelled, when the browser has gone. */
+async function readAll(res: Response, gone: AbortSignal): Promise<Uint8Array> {
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const stop = () => discard(reader);
+  gone.addEventListener("abort", stop);
+  if (gone.aborted) stop();
+  const chunks: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+  } finally {
+    gone.removeEventListener("abort", stop);
+  }
+  const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let at = 0;
+  for (const c of chunks) {
+    whole.set(c, at);
+    at += c.byteLength;
+  }
+  return whole;
+}
+
+/**
+ * Close the connection LINGER_MS from now, however far the answer and the request have got; resolves then, or when
+ * the answer has closed. The request is destroyed too: the answer to a second request on a connection has no socket
+ * while the first is being answered, so destroying it alone would close nothing.
+ */
+function deadline(nreq: NodeIn, nres: NodeOut): Promise<void> {
+  if (nres.destroyed) return Promise.resolve();
+  return new Promise((over) => {
+    const done = () => {
+      clearTimeout(timer);
+      over();
+    };
+    const timer = setTimeout(() => {
+      nres.destroy();
+      nreq.destroy();
+      done(); // an answer that never got a socket never says "close"
+    }, LINGER_MS);
+    nres.once("close", done);
+  });
+}
+
 export function toNodeHandler(handler: (req: Request) => Promise<Response>, o: { origin: string }): (req: NodeIn, res: NodeOut) => Promise<void> {
   const origin = new URL(o.origin).origin;
   return async (nreq, nres) => {
@@ -138,8 +231,9 @@ export function toNodeHandler(handler: (req: Request) => Promise<Response>, o: {
     nres.once("close", () => ac.abort());
     if (nres.destroyed) ac.abort(); // closed before we were called: "close" will not come again
     let res: Response;
+    const body: Unread = {};
     try {
-      res = await handler(toRequest(nreq, origin, ac.signal));
+      res = await handler(toRequest(nreq, origin, ac.signal, body));
       if (!isResponse(res)) throw new TypeError("the handler answered no Response");
     } catch {
       res = failure();
@@ -155,7 +249,26 @@ export function toNodeHandler(handler: (req: Request) => Promise<Response>, o: {
         res = failure();
         setHead(nres, res);
       }
-      await send(nres, res, nreq.method?.toUpperCase() === "HEAD", ac.signal);
+      let before: (() => Promise<void>) | undefined;
+      // a refusal made at once runs before node has marked a request that came whole as complete: one turn later it has
+      if (res.status >= 400 && nreq.complete === false) await new Promise((ok) => setTimeout(ok, 0));
+      // cancelled by the handler, or refused while the request is still arriving
+      const unread = body.cancelled || (res.status >= 400 && nreq.complete === false) ? body.rest : undefined;
+      if (unread) {
+        if ((nreq.httpVersionMajor ?? 1) < 2) nres.setHeader("connection", "close");
+        if (res.status >= 400) {
+          // a refusal is short: with its length stated, the browser has all of it while the connection is still open
+          const over = deadline(nreq, nres); // from here: an answer that never ends must not hold the connection either
+          const whole = await readAll(res, ac.signal);
+          if (ac.signal.aborted || nres.destroyed) return;
+          res = new Response(whole.byteLength ? whole : null, { status: res.status });
+          nres.setHeader("content-length", String(whole.byteLength));
+          before = () => linger(nres, unread, over);
+        } else {
+          before = () => linger(nres, unread, deadline(nreq, nres));
+        }
+      }
+      await send(nres, res, nreq.method?.toUpperCase() === "HEAD", ac.signal, before);
     } catch {
       // the upstream broke, or the answer could not be written: the browser must see a failure
       discard(res.body);
@@ -164,7 +277,13 @@ export function toNodeHandler(handler: (req: Request) => Promise<Response>, o: {
   };
 }
 
-function toRequest(nreq: NodeIn, origin: string, signal: AbortSignal): Request {
+/** The request body's iterator, and whether the handler cancelled the body. */
+interface Unread {
+  rest?: AsyncIterator<Uint8Array>;
+  cancelled?: boolean;
+}
+
+function toRequest(nreq: NodeIn, origin: string, signal: AbortSignal, unread: Unread): Request {
   const headers = new Headers();
   for (const [k, v] of Object.entries(nreq.headers)) {
     if (v === undefined) continue;
@@ -174,6 +293,7 @@ function toRequest(nreq: NodeIn, origin: string, signal: AbortSignal): Request {
   let body: ReadableStream<Uint8Array> | undefined;
   if (method !== "GET" && method !== "HEAD") {
     const it = nreq[Symbol.asyncIterator]();
+    unread.rest = it;
     body = new ReadableStream<Uint8Array>({
       async pull(c) {
         const r = await it.next();
@@ -181,7 +301,8 @@ function toRequest(nreq: NodeIn, origin: string, signal: AbortSignal): Request {
         else c.enqueue(new Uint8Array(r.value));
       },
       cancel() {
-        nreq.destroy();
+        // destroying the request here would take the connection, and the answer with it
+        unread.cancelled = true;
       },
     });
   }
