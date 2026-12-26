@@ -8,6 +8,7 @@
  * only say why a control is off; they never allow more than the API does.
  * Every screen is hidden while the tenant's model is off.
  */
+import { useReturnFocus } from "./focus.js";
 import { Copyable } from "./Copy.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, Select, Switch, TextInput } from "@isdlc.ai/ui";
@@ -388,6 +389,7 @@ function UndoBody({ orgId, role, version }: { orgId: string; role: BuiltIn | "";
   }, [version, reload]);
   const [msg, setMsg] = useState<Msg>(null);
   const [ask, setAsk] = useState<UndoLink | null>(null);
+  useReturnFocus(!!ask);
   const [busy, setBusy] = useState(false);
   if (role !== "owner") return null;
   if (links.status === 403) return <Alert tone="info">{tt("om.undo.ownersOnly")}</Alert>;
@@ -470,6 +472,7 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
   const [lockout, setLockoutState] = useState<AppAccess | null>(null);
   const lockRef = useRef<AppAccess | null>(null); // the dialog closes itself before it confirms: the choice is kept here
   const setLockout = (a: AppAccess | null) => { setLockoutState(a); if (a) lockRef.current = a; };
+  useReturnFocus(!!lockout);
   if (!allowed || access.status === 403) return <Alert tone="info">{tt("om.access.refused")}</Alert>;
   const rows = access.data ?? [];
   const change = async (path: string, body: unknown, ok: string) => {
@@ -646,6 +649,7 @@ export function RemoveMemberButton({ orgId, person, people, callerRole, label, o
   const { api, t } = useScreens();
   const { tt, words } = useSay();
   const [ask, setAsk] = useState(false);
+  useReturnFocus(ask);
   const [busy, setBusy] = useState(false);
   const block = removeBlock(people, callerRole, person.id);
   const isOwner = person.builtInRole === "owner";

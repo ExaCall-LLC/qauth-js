@@ -66,6 +66,8 @@ export async function GET(request: Request) {
 }
 ```
 
+A tenant with several [sign-in authorities](../../docs/sign-in-domain.md#several-sign-in-authorities) has one issuer per authority: give each app its own, and an API that apps of two authorities call accepts both.
+
 The issuer is trusted for tokens only; the API address it names must be a known qAuth host (`auth.qapps.dev`;
 add yours with `trustedApiHosts`). Several clients, an audience, or an older qAuth server (its discovery has no `qauth_api`)? Pass your
 own `verifier: new Verifier({ issuers, clientIds })` (below) and/or `baseUrl: "https://auth.qapps.dev"`.
@@ -465,7 +467,7 @@ async function onAddPasskeyClick(accessToken: string) {
     if (r.result === "added") console.log(`Passkey added: ${r.name}`); // "cancelled": nothing changed
   } catch (e) {
     if (e instanceof PasskeyStepNeeded) {
-      // only when your server asks a check (qAuth itself asks none): ask a code inline
+      // qAuth asks for a step (e.ways names the ways): ask a code inline
       const s = await startPasskeyStep(opts, "email"); // or "code" (authenticator app), "sms"
       await verifyPasskeyStep(opts, { way: "email", step: s.step, code: prompt("Code") ?? "" });
       await createPasskey(opts);
@@ -474,9 +476,11 @@ async function onAddPasskeyClick(accessToken: string) {
 }
 ```
 
+`createPasskey` can throw `PasskeyStepNeeded` with `ways: ["email"]` for someone adding their first passkey: start and verify the `email` way as any other.
+
 - **No fresh sign-in:** qAuth asks no proof or fresh sign-in before an app adds a passkey (the app decides when an
   action needs a code). The app setting `passkeyAddFreshness` is retired: ignored. `PasskeyStepNeeded` and the inline
-  check helpers stay for apps that ask one.
+  step helpers answer a step when one is asked.
 - **Where:** your page's origin must be one of your apps' redirect URI origins (`https`; `localhost` only with
   the app's `passkeyAddDevOrigins`). CORS answers the four routes for those origins only.
 - **One passkey for the tenant:** the passkey belongs to the tenant's passkey home (its issuer address), so it
@@ -534,6 +538,9 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.72.1** (2026-12-26): `qauthProxy` passes the browser's `Accept-Language` on, so qAuth's messages come in the person's language. Nothing removed.
+- **0.72.0** (2026-12-26): for apps that create organizations from their own admin interface (qAuth EXA-2603). `org.existingOrgs.find(email, apiId)` (each row says `ownerEmailProven`) and `.bringIn(orgId, apiId, levelIds)` (also on the management-token client): the organizations a person already owns, and bringing one with no parent in an API under the tenant organization there. `sendInvitation: false` on `subOrgs.create`, `subOrgs.inviteFirstAdmin`, `orgs.create` and `org.inviteFirstAdmin` names a first admin and tells nobody until `resendFirstAdmin`. `Org.firstAdminStatus`. Needs a qAuth server with EXA-2603. Nothing removed.
+- **0.71.0** (2026-12-26): the SDK can be asked for a second step when qAuth asks for it: `PasskeyStepNeeded` is no longer deprecated, and `startPasskeyStep` / `verifyPasskeyStep` also take `call`, `whatsapp` and `recovery` (new type `CodeStepWay`). Nothing removed.
 - **0.70.0** (2026-12-23): the tenant API for a backend with a management token (qAuth EXA-1782): organizations and sub-organizations, members, invitations, roles, levels, and `checkAccess` / `CheckAccess`, what a person holds in an API now, by user id or email. Needs a qAuth server with EXA-1782 for `userId` and for a `tenant.read` token to run the check. Also: `subOrgs.byExternalId` refuses an empty id instead of listing every child. Nothing removed.
 - **0.69.0** (2026-12-23; not released on its own, it is part of 0.70.0): a sign-in callback loaded twice at once now sends its code once (qAuth EXA-2251). The second load waits up to five seconds for the first and goes on to the requested page only if that sign-in worked; it sets no cookie. Optional new `SessionStore.take`: read and delete in one step (Redis `GETDEL`); without it `lock` is used, and a store with neither behaves as before across instances. A callback replayed by the same browser within a minute of a sign-in that worked is now redirected to the page instead of answering `STATE_EXPIRED`. Nothing removed.
 - **0.68.2** (2026-12-23; not released on its own, it is part of 0.70.0): `toNodeHandler`: a request body over the forwarder's size limit now gets its 413 (qAuth EXA-2032). Without a stated length the connection was dropped and the browser saw only a network error. When a handler cancels the request body, or refuses a request (400 and above) before all of it arrived, the answer is sent, up to 1 MiB more of the request is read and thrown away, and the connection is closed, after at most two seconds. The browser gets the answer unless it goes on sending far beyond the limit. This also bounds the other refusals that never read the body (403, 404, 405, back-channel logout's 400), where a large unread body could hold the connection. A handler of your own that cancels the body and answers below 400 may see that answer cut off after those two seconds. Nothing removed.

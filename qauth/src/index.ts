@@ -210,6 +210,8 @@ export interface Org {
   adminCount?: number;
   /** False is "No admin yet": created by your tenant before its admin was known; the tenant adds the first admin. */
   hasAdmin?: boolean;
+  /** "not_invited" while the first admin is named and not invited yet (`sendInvitation: false`); in lists. */
+  firstAdminStatus?: "not_invited";
   createdAt: string;
 }
 
@@ -277,6 +279,14 @@ export interface NewSubOrg {
    * child: it never sees a password. Your tenant needs a default email channel.
    */
   invite?: boolean;
+  /**
+   * `false` (with `adminEmail`): name the first admin and tell nobody. Nobody is an admin until
+   * you send the invitation (`resendFirstAdmin`) and the person accepts it. The answer has
+   * `adminUserId` and `invitationStatus: "not_sent"`, the same whether or not the address has an
+   * account; a new person gets no account yet and can't sign in. For an organization's API key,
+   * or a management token on the new organization model. Left out: as before.
+   */
+  sendInvitation?: boolean;
 }
 
 /** A child organization just created. */
@@ -288,6 +298,11 @@ export interface CreatedSubOrg {
   adminExisting: boolean;
   /** The first admin was emailed. */
   invited?: boolean;
+  /** With `sendInvitation: false`: the id the first admin has, or will have. */
+  adminUserId?: string;
+  /** With `sendInvitation: false`: the invitation kept for later. */
+  invitationId?: string;
+  invitationStatus?: "not_sent";
 }
 
 /** What naming a child's first admin did (`subOrgs.inviteFirstAdmin`, `resendFirstAdmin`). */
@@ -300,7 +315,35 @@ export interface FirstAdmin {
   invited?: boolean;
   invitationId?: string;
   expiresAt?: string;
+  /** With `sendInvitation: false`: nothing was sent; `userId` is the id the person has or will have. */
+  invitationStatus?: "not_sent";
   warnings?: string[];
+}
+
+/** One level an organization holds in an API. */
+export interface ExistingOrgLevel {
+  id: string;
+  name: string;
+}
+
+/** An organization a person is already an Owner of (`existingOrgs.find`). */
+export interface ExistingOrg {
+  orgId: string;
+  name: string;
+  /** It can use the API today. */
+  hasAccess: boolean;
+  /** The levels it holds in the API. */
+  levels: ExistingOrgLevel[];
+  /** Its parent in the API is the organization you asked about. */
+  underThisParent: boolean;
+  /**
+   * From `find` only (`bringIn` names no address): the person proved the address you asked about
+   * (a link or a code emailed to it). When false, confirm with the person before using this
+   * organization.
+   */
+  ownerEmailProven?: boolean;
+  /** It has no parent in the API: `existingOrgs.bringIn` can put it under the tenant organization there. */
+  canBringIn: boolean;
 }
 
 /** A member's password reset: `updated`; `emailed` is always false (kept for compatibility). */
@@ -560,7 +603,8 @@ export interface Invitation {
   roleIds?: string[];
   appId?: string;
   returnUrl?: string;
-  status: "pending" | "accepted" | "revoked" | "locked";
+  /** "not_sent": a first admin named and not invited yet (`sendInvitation: false`); no link works. */
+  status: "pending" | "accepted" | "revoked" | "locked" | "not_sent";
   /** Pending but past its 7 days: resend it. */
   expired: boolean;
   invitedBy: string;
@@ -1389,6 +1433,26 @@ export class OrgClient {
   };
 
   /**
+   * Organizations a person already owns, for an app that creates organizations from its own
+   * admin interface. Only the TENANT organization's own API key with the scope
+   * `qauth:org:existing` (the permission "Find a person's existing organizations",
+   * `org.existing.find`; this client's organization is the tenant organization); every other
+   * caller gets 403.
+   */
+  readonly existingOrgs = {
+    /** An offer to make, never a block. Empty for an unknown email and for a person who owns nothing. */
+    find: (email: string, apiId: string): Promise<ExistingOrg[]> =>
+      this.t.call("POST", this.p("/existing-orgs/search"), { email, api: apiId }),
+    /**
+     * Make the tenant organization the parent, in this API only, of an organization that has
+     * none there, with these levels. Its other apps stay as they are. The key needs
+     * `org.suborgs.create` too. 409 `parent_exists` when another organization is its parent there.
+     */
+    bringIn: (orgId: string, apiId: string, levelIds: string[]): Promise<ExistingOrg> =>
+      this.t.call("PUT", this.p(`/existing-orgs/${seg(orgId)}/levels/${seg(apiId)}`), { levelIds }),
+  };
+
+  /**
    * Child organizations. `list` shows only the children you reach (through
    * a level: one level below). `create` needs org.suborgs.create in a role
    * of the level directly above each level the child gets (or this
@@ -1436,13 +1500,17 @@ export class OrgClient {
      * apps). A resend keeps it, and is refused once that app was deleted (cancel and invite again).
      * Left out, qAuth picks an app your key may send as; 422 when there is none and an email is
      * due (the tenant's admins have to open a sign-in app to your organization).
+     *
+     * `sendInvitation: false` tells nobody: the person is not an admin until `resendFirstAdmin`
+     * sends the invitation and they accept it. Calling this again with it replaces the unsent
+     * one (that is how a wrong address is corrected).
      */
-    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string; appId?: string } = {}): Promise<FirstAdmin> =>
-      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
+    inviteFirstAdmin: (childId: string, email: string, opts: { idempotencyKey?: string; name?: string; language?: "ar" | "en"; phone?: string; appId?: string; sendInvitation?: boolean } = {}): Promise<FirstAdmin> =>
+      this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin`), { email, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId, sendInvitation: opts.sendInvitation }, undefined, opts.idempotencyKey ? { "idempotency-key": opts.idempotencyKey } : undefined),
     /**
      * A new link and seven more days for the child's pending first-admin
      * invitation (emailed to the person only; the old link stops working).
-     * 404 when none is pending.
+     * It also sends one kept with `sendInvitation: false`. 404 when none is pending.
      */
     resendFirstAdmin: (childId: string): Promise<FirstAdmin> => this.t.call("POST", this.p(`/suborgs/${seg(childId)}/first-admin/resend`)),
     /** Withdraw the child's pending first-admin invitation. 404 when none is pending. */
@@ -2277,9 +2345,13 @@ export class BackendOrgClient {
   async givableRoles(): Promise<GivableRole[]> {
     return (await this.t.call<{ roles: GivableRole[] }>("GET", this.p("/givable-roles"))).roles;
   }
-  /** Name the first admin of an organization that has none. This route takes no idempotency key. */
-  inviteFirstAdmin(email: string, opts: { name?: string; language?: "ar" | "en"; phone?: string; appId?: string } = {}): Promise<FirstAdmin> {
-    return this.t.call("POST", this.p("/admins"), { email, invite: true, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId });
+  /**
+   * Name the first admin of an organization that has none. This route takes no idempotency key.
+   * `sendInvitation: false` keeps it for later: `resendFirstAdmin` sends it.
+   */
+  inviteFirstAdmin(email: string, opts: { name?: string; language?: "ar" | "en"; phone?: string; appId?: string; sendInvitation?: boolean } = {}): Promise<FirstAdmin> {
+    const held = opts.sendInvitation === false;
+    return this.t.call("POST", this.p("/admins"), { email, invite: held ? undefined : true, name: opts.name, language: opts.language, phone: opts.phone, appId: opts.appId, sendInvitation: held ? false : undefined });
   }
   /** Send the pending first-admin invitation again, with a new link. */
   resendFirstAdmin(): Promise<FirstAdmin> {
@@ -2312,6 +2384,17 @@ export class BackendOrgClient {
     list: (apiId: string): Promise<Page<PersonRoles>> => this.t.list(this.p("/app-roles"), { app: apiId }),
     set: (a: { apiId: string; userId: string; roleIds: string[] }): Promise<RolesUpdated> =>
       this.t.call("PUT", this.p("/app-roles"), { appId: a.apiId, userId: a.userId, roleIds: a.roleIds }),
+  };
+
+  /**
+   * Organizations a person already owns (the management token needs `tenant.orglookup`), and
+   * bringing one with no parent in an API under the tenant organization there (`tenant.orgs`).
+   */
+  readonly existingOrgs = {
+    find: (email: string, apiId: string): Promise<ExistingOrg[]> =>
+      this.t.call("POST", this.p("/existing-orgs/search"), { email, api: apiId }),
+    bringIn: (orgId: string, apiId: string, levelIds: string[]): Promise<ExistingOrg> =>
+      this.t.call("PUT", this.p(`/existing-orgs/${seg(orgId)}/levels/${seg(apiId)}`), { levelIds }),
   };
 
   readonly subOrgs = {
@@ -2815,7 +2898,7 @@ export { TokenErrorCode, parseRetryAfter } from "./errors.js";
 export { startDeviceSignIn, pollDeviceToken, pairDevice, type DeviceSignIn, type DeviceSignInOptions, type DeviceTokens } from "./device.js";
 export {
   createPasskey, confirmWithPasskey, startPasskeyStep, verifyPasskeyStep, relatedOriginsSupported, decodeOptions, encodeCredential,
-  PasskeyStepNeeded, PasskeyError, type CreatePasskeyOptions, type CreatedPasskey,
+  PasskeyStepNeeded, PasskeyError, type CreatePasskeyOptions, type CreatedPasskey, type CodeStepWay,
 } from "./passkeys.js";
 export { watchIdle, sessionIdOf, type IdleWatch, type IdleWatchOptions, type IdleSource, type IdleWarning, type SessionState, type SessionEnd, type StreamResponse } from "./idle.js";
 

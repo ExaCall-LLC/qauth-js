@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog } from "@isdlc.ai/ui";
 import { createTransport, ScreenError, type Transport } from "./transport.js";
@@ -35,9 +36,10 @@ export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, tra
   signIn.current = onSignInAgain;
   const hasSignIn = !!onSignInAgain;
   const [ended, setEnded] = useState(false);
+  useReturnFocus(ended);
   const value = useMemo(() => {
     const t = translator(locale, messages);
-    return { api: plainAnswers(transport ?? createTransport(basePath), t, () => setEnded(true)), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
+    return { api: plainAnswers(transport ?? createTransport(basePath, undefined, locale), t, () => setEnded(true)), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
   }, [basePath, locale, messages, transport, hasSignIn]);
   return (
     <C.Provider value={value}>

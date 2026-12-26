@@ -1,0 +1,168 @@
+import { useReturnFocus } from "./focus.js";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Alert, Button, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
+import { useScreens } from "./context.js";
+import { ScreenError } from "./transport.js";
+import { answerPasskey } from "./webauthn.js";
+import type { MessageKey } from "./i18n.js";
+
+/** The ways qAuth offers, in the order it sends them. Others (a newer qAuth's) are left out. */
+const LABELS: Record<string, MessageKey> = {
+  passkey: "step.use.passkey", code: "confirm.use.authenticator", sms: "confirm.use.sms", call: "confirm.use.voice",
+  whatsapp: "step.use.whatsapp", email: "confirm.use.email", recovery: "step.use.recovery",
+};
+/** qAuth's refusals of a step, by code; one not listed here shows qAuth's own text. */
+const REFUSALS: Record<string, MessageKey> = {
+  STEP_CODE_WRONG: "step.err.wrong", STEP_RECOVERY_WRONG: "step.err.recovery", STEP_CODE_EXPIRED: "step.err.expired",
+  STEP_TRIES: "step.err.tries", STEP_LOCKED: "step.err.locked", RATE_LIMITED: "step.err.locked",
+  STEP_SEND_LIMIT: "step.err.sendLimit", STEP_SEND_FAILED: "step.err.send", STEP_WAY_UNAVAILABLE: "step.err.way",
+  SESSION_ENDED: "ended.body", BUSY: "step.err.busy",
+};
+
+/** A code is typed at once for these; the others first ask qAuth to send one (or to challenge the passkey). */
+const TYPED = ["code", "recovery"];
+
+/** The ways when `e` is qAuth's 403 STEP_NEEDED, else null. */
+export function stepWaysOf(e: unknown): string[] | null {
+  if (!(e instanceof ScreenError) || e.code !== "STEP_NEEDED") return null;
+  const ways = (e.data as { ways?: unknown } | undefined)?.ways;
+  return Array.isArray(ways) ? ways.filter((w): w is string => typeof w === "string" && w in LABELS) : [];
+}
+
+interface Open {
+  ways: string[];
+  done: () => void;
+  cancel: () => void;
+}
+
+/**
+ * The inline second step: runs a change; when qAuth answers STEP_NEEDED it asks
+ * for the person's second step, in a small dialog that keeps the page, then
+ * runs the change again by itself. Resolves to undefined when the person closes
+ * it; a dialog closed (or a page left) runs nothing afterwards.
+ */
+export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | undefined>; dialog: ReactNode } {
+  const { t, api, locale } = useScreens();
+  const [open, setOpen] = useState<Open | null>(null);
+  const [way, setWay] = useState("");
+  const [step, setStep] = useState<{ step?: string; sentTo?: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // a passkey this page or browser can't use, with nothing else to offer
+  const [stuck, setStuck] = useState(false);
+  // the request the dialog is for; null once it is closed or the page left, so
+  // that an answer arriving later does nothing
+  const current = useRef<object | null>(null);
+  useEffect(() => () => void (current.current = null), []);
+  useReturnFocus(!!open);
+
+  const through = useCallback(<T,>(run: () => Promise<T>): Promise<T | undefined> => {
+    return run().catch((e) => {
+      const ways = stepWaysOf(e);
+      if (ways === null) throw e;
+      return new Promise<T | undefined>((resolve, reject) => {
+        setWay(ways[0] ?? ""), setStep(null), setCode(""), setErr(null), setBusy(false), setStuck(false);
+        current.current = {};
+        setOpen({ ways, done: () => void run().then(resolve, reject), cancel: () => resolve(undefined) });
+      });
+    });
+  }, []);
+
+  const dir = locale === "ar" ? "rtl" : "ltr";
+  // the pop-up is drawn outside the screens' wrapper: its frame gets the direction too (as CodeDialog)
+  const frame = useCallback((el: HTMLElement | null) => {
+    const d = el?.closest('[role="dialog"]');
+    d?.setAttribute("dir", dir);
+    d?.setAttribute("lang", locale);
+  }, [dir, locale]);
+
+  const close = () => {
+    current.current = null;
+    open?.cancel();
+    setOpen(null);
+  };
+  const passed = () => {
+    current.current = null;
+    const o = open;
+    setOpen(null);
+    o?.done();
+  };
+  const choose = (w: string) => {
+    setWay(w), setStep(null), setCode(""), setErr(null);
+  };
+  const refusal = (e: unknown) => (e instanceof ScreenError && REFUSALS[e.code] ? t(REFUSALS[e.code]!) : null);
+  // asks qAuth to start the way: a code is sent, or (passkey) the browser is asked at once
+  const start = async () => {
+    setErr(null), setBusy(true), setStuck(false);
+    const mine = current.current;
+    const closed = () => current.current !== mine;
+    try {
+      const s = await api.send<{ step?: string; sentTo?: string; options?: unknown }>("POST", "/v1/me/step",
+        way === "passkey" ? { way, origin: window.location.origin } : { way });
+      if (closed()) return;
+      if (way === "passkey") {
+        const answer = await answerPasskey(s.options);
+        if (closed()) return;
+        await api.send("POST", "/v1/me/step/verify", { way, step: s.step, answer });
+        if (!closed()) passed();
+      } else setStep(s), setCode("");
+    } catch (e) {
+      setErr(refusal(e) ?? (e instanceof ScreenError && way !== "passkey" ? e.message : t("step.passkeyFailed")));
+      if (way === "passkey" && open?.ways.length === 1) setStuck(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const verify = async (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!code.trim() || busy) return;
+    setErr(null), setBusy(true);
+    const mine = current.current;
+    try {
+      await api.send("POST", "/v1/me/step/verify", { way, ...(step?.step ? { step: step.step } : {}), code: code.trim() });
+      if (current.current === mine) passed();
+    } catch (e) {
+      const said = refusal(e) ?? (e as Error).message;
+      // a texted or spoken code is checked once, right or wrong: ask for a new one
+      const once = way === "sms" || way === "call";
+      setErr(once && e instanceof ScreenError && e.code === "STEP_CODE_WRONG" ? t("step.err.wrongNew") : said);
+      setCode("");
+      if (once) setStep(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const typed = TYPED.includes(way) || (!!step && way !== "passkey");
+  const others = open?.ways.filter((w) => w !== way) ?? [];
+  const dialog = (
+    <Dialog open={!!open} onOpenChange={(o) => { if (!o) close(); }} title={t("common.confirmTitle")}>
+      {open ? (
+        <div ref={frame} dir={dir} lang={locale} style={{ display: "grid", gap: 12 }}>
+          {err ? <Alert tone="danger">{err}</Alert> : null}
+          <p style={{ margin: 0 }}>{t(open.ways.includes("email") ? "step.whyEmail" : open.ways.length ? "step.why" : "step.stuck")}</p>
+          {stuck ? <Alert tone="info">{t("step.stuck")}</Alert> : null}
+          {typed ? (
+            <form onSubmit={(e) => void verify(e)} style={{ display: "grid", gap: 12 }}>
+              <FormField label={way === "recovery" ? t("step.recovery") : step?.sentTo ? t("confirm.emailCode", { email: step.sentTo }) : t("confirm.fromApp")}>
+                <TextInput key={way} autoFocus value={code} onChange={(e) => setCode(e.target.value)} dir="ltr"
+                  inputMode={way === "recovery" ? "text" : "numeric"} autoComplete={way === "recovery" ? "off" : "one-time-code"} />
+              </FormField>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Button type="submit" variant="primary" disabled={busy || !code.trim()}>{t("common.continue")}</Button>
+                {step ? <Button type="button" variant="ghost" onClick={() => void start()} disabled={busy}>{t("confirm.again")}</Button> : null}
+              </div>
+            </form>
+          ) : way ? (
+            <div><Button type="button" variant="primary" onClick={() => void start()} disabled={busy}>{t(LABELS[way]!)}</Button></div>
+          ) : null}
+          {others.map((w) => (
+            <div key={w}><Button type="button" variant="ghost" onClick={() => choose(w)} disabled={busy}>{t(LABELS[w]!)}</Button></div>
+          ))}
+        </div>
+      ) : null}
+    </Dialog>
+  );
+  return { through, dialog };
+}

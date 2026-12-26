@@ -65,6 +65,8 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
     if (!token) return json(401, "UNAUTHORIZED", "Please sign in.");
     const stream = method === "GET" && /^\/v1\/me\/sessions\/[A-Za-z0-9._~-]+\/events\/?$/.test(path);
     const headers: Record<string, string> = { accept: stream ? "text/event-stream" : "application/json", authorization: `Bearer ${token}` };
+    const language = req.headers.get("accept-language"); // qAuth writes its texts in it
+    if (language) headers["accept-language"] = language;
     let body: string | undefined;
     if (method !== "GET") {
       body = await req.text();

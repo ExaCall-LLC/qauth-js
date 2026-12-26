@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@isdlc.ai/ui";
 import { watchIdle, type IdleWarning as Warning, type IdleWatch, type SessionEnd, type SessionState } from "@isdlc.ai/qauth";
@@ -46,6 +47,7 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
 export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAfterSeconds = 3, warnSeconds = 60, pollSeconds }: IdleWarningProps) {
   const { t, api } = useScreens();
   const [warn, setWarn] = useState<Warning | null>(null);
+  useReturnFocus(!!warn);
   const [over, setOver] = useState<SessionEnd | null>(null);
   const watch = useRef<IdleWatch | null>(null);
   const ended = useRef(onEnded);

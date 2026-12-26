@@ -1,7 +1,9 @@
+import { useReturnFocus } from "./focus.js";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { ScreenError } from "./transport.js";
+import { useStep } from "./StepCheck.js";
 
 export type Msg = { tone: "success" | "danger"; text: string } | null;
 
@@ -71,15 +73,28 @@ export interface ConfirmNeeds {
 export type Proof = { emailCode?: string };
 
 /**
- * The email check, and nothing else: runs a change; only when qAuth answers
+ * What qAuth may ask for around a change to how the person signs in: a second
+ * step (STEP_NEEDED, useStep) and the email check after an admin reset of
+ * second steps (EMAIL_CHECK_NEEDED). Either way the change then runs again.
+ */
+export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?: string) => Promise<T | undefined>; dialog: ReactNode } {
+  const email = useEmailCheck();
+  const step = useStep();
+  const confirm = useCallback(<T,>(run: (p?: Proof) => Promise<T>, title?: string): Promise<T | undefined> =>
+    step.through(() => email.confirm(run, title)), [step.through, email.confirm]);
+  return { confirm, dialog: <>{step.dialog}{email.dialog}</> };
+}
+
+/**
+ * The email check: runs a change; only when qAuth answers
  * EMAIL_CHECK_NEEDED (the first new second step after an admin reset of
  * second steps) it asks for the code emailed to the person, in a small dialog
  * that keeps the page, then runs the change again with `emailCode`.
- * qAuth never asks for a password, a code or a passkey before an action.
  */
-export function useConfirm(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?: string) => Promise<T | undefined>; dialog: ReactNode } {
+function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?: string) => Promise<T | undefined>; dialog: ReactNode } {
   const { t, api } = useScreens();
   const [state, setState] = useState<{ emailCheck: string; title?: string; run: (p: Proof) => Promise<void>; cancel: () => void } | null>(null);
+  useReturnFocus(!!state);
   const [emailCode, setEmailCode] = useState("");
   const [sentTo, setSentTo] = useState("");
   const [waived, setWaived] = useState(false);

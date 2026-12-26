@@ -45,7 +45,7 @@ export interface CreatedPasskey {
   rpId?: string;
 }
 
-/** @deprecated A current qAuth no longer answers STEP_NEEDED. The sign-in isn't fresh enough: confirm inline with one of `ways`, then try again. */
+/** STEP_NEEDED: qAuth asks for a second step. Confirm inline with one of `ways`, then try again. */
 export class PasskeyStepNeeded extends Error {
   constructor(readonly ways: string[], message: string) {
     super(message);
@@ -152,13 +152,16 @@ export async function confirmWithPasskey(o: CreatePasskeyOptions, win: Win = glo
   await api(o, "/v1/me/passkeys/step/verify", { way: "passkey", step: s.step, answer: encodeCredential(c) }, f);
 }
 
-/** Start the inline check with a code (way: code | sms | email); answer it with verifyPasskeyStep. */
-export function startPasskeyStep(o: CreatePasskeyOptions, way: "code" | "sms" | "email", f: typeof fetch = fetch): Promise<{ way: string; step?: string; sentTo?: string }> {
+/** A way of the inline check that is answered with a code. */
+export type CodeStepWay = "code" | "sms" | "call" | "whatsapp" | "recovery" | "email";
+
+/** Start the inline check with a code; answer it with verifyPasskeyStep. */
+export function startPasskeyStep(o: CreatePasskeyOptions, way: CodeStepWay, f: typeof fetch = fetch): Promise<{ way: string; step?: string; sentTo?: string }> {
   return api(o, "/v1/me/passkeys/step", { way }, f);
 }
 
-/** Answer the inline check with the code (`step` from startPasskeyStep for sms and email). */
-export function verifyPasskeyStep(o: CreatePasskeyOptions, a: { way: "code" | "sms" | "email"; code: string; step?: string }, f: typeof fetch = fetch): Promise<{ confirmed: boolean }> {
+/** Answer the inline check with the code (`step` from startPasskeyStep for sms, call, whatsapp and email). */
+export function verifyPasskeyStep(o: CreatePasskeyOptions, a: { way: CodeStepWay; code: string; step?: string }, f: typeof fetch = fetch): Promise<{ confirmed: boolean }> {
   return api(o, "/v1/me/passkeys/step/verify", a, f);
 }
 

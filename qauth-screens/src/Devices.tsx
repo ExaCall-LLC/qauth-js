@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Switch, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
@@ -81,6 +82,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
   const list = useLoad<DeviceList>(`/v1/me/devices${q.size ? `?${q}` : ""}`);
   const [msg, setMsg] = useState<Msg>(null);
   const [rename, setRename] = useState<Device | null>(null);
+  useReturnFocus(!!rename);
   const [name, setName] = useState("");
   const [shared, setShared] = useState(false);
   const [code, setCode] = useState<PairingCode | null>(null);

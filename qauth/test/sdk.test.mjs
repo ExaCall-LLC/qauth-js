@@ -399,7 +399,12 @@ test("my account: security, password, authenticator, recovery codes, sessions: n
   await assert.rejects(app.sessions.end("sess-shop-admin-1"), (e) => e.status === 404); // another person's
   // signing out everywhere from a product asks no proof (the app decides when an action needs a code), so it is
   // not run here with the app's token: it would really end the sessions the other tests of this server read
-  assert.deepEqual(await me.account.sessions.endAll(), { removed: true, count: 2 });
+  // "sign out everywhere" ends every sign-in of the person, also the app's that the token itself belongs to and that the sign-in
+  // engine does not list (EXA-2258): this person has their own seeded account for it, so that no other test depends on the order.
+  // count: the two sessions the engine lists and the one app sign-in of qAuth's own record.
+  const gone = qauth().as(seed.leaverToken).account;
+  assert.deepEqual(await gone.sessions.endAll(), { removed: true, count: 3 });
+  await assert.rejects(gone.sessions.endAll(), (e) => e.status === 401 && e.code === "SESSION_ENDED"); // the token's own sign-in is over
 });
 
 test("single sign-on: each app reads its own rules on a shared session", async () => {

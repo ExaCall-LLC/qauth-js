@@ -85,3 +85,13 @@ test("the screens' proxy sends a code for the signed-in person, and never checks
   assert.equal((await proxy(new Request("https://product.example/qauth/v1/codes", send))).status, 401, "no session, no code");
   assert.equal(seen.length, 1);
 });
+
+test("qauthProxy passes the browser's language on, and sends none when the browser named none", async () => {
+  const seen = [];
+  const proxy = qauthProxy({ baseUrl: "https://q.test", mount: "/qauth", accessToken: () => "t",
+    fetch: async (url, init) => { seen.push(init.headers); return new Response("{}", { headers: { "content-type": "application/json" } }); } });
+  await proxy(new Request("https://app.test/qauth/v1/me/security", { headers: { "accept-language": "ar" } }));
+  await proxy(new Request("https://app.test/qauth/v1/me/security"));
+  assert.equal(seen[0]["accept-language"], "ar");
+  assert.equal("accept-language" in seen[1], false);
+});

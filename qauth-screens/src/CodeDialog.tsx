@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { useCallback, useRef, type ReactNode } from "react";
 import { Dialog } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
@@ -26,6 +27,7 @@ export interface CodeDialogProps extends Omit<CodeStepProps, "onCancel" | "title
 export function CodeDialog({ open, onClose, title, summary, onConfirmed, ...step }: CodeDialogProps) {
   const { t, locale } = useScreens();
   const checking = useRef(false);
+  useReturnFocus(open);
   const dir = locale === "ar" ? "rtl" : "ltr";
   // the pop-up is drawn outside the screens' wrapper: its own frame (title, close button) gets the direction too
   const frame = useCallback((el: HTMLElement | null) => {

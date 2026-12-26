@@ -33,10 +33,12 @@ export interface Transport {
   stream?(path: string, signal: AbortSignal): Promise<Response>;
 }
 
-export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) => fetch(...a)): Transport {
+/** language: what qAuth should write its own texts in ("en", "ar"); left out, the browser's. */
+export function createTransport(basePath = "/qauth", f: typeof fetch = (...a) => fetch(...a), language?: string): Transport {
   const base = basePath.replace(/\/+$/, "");
   async function callEnv<T>(method: string, path: string, body?: unknown): Promise<{ data: T; meta?: Record<string, unknown> }> {
     const headers: Record<string, string> = { accept: "application/json" };
+    if (language) headers["accept-language"] = language;
     if (method !== "GET") headers["x-qauth-request"] = "1";
     if (body !== undefined) headers["content-type"] = "application/json";
     const res = await f(base + path, { method, headers, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body) });

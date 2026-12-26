@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { useEffect, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { Alert, Badge, Button, Dialog, FormField, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
@@ -136,7 +137,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
   };
   const verify = async () => {
     try {
-      await api.send("POST", "/v1/me/authenticator/verify", { code });
+      if ((await confirm(() => api.send("POST", "/v1/me/authenticator/verify", { code }))) === undefined) return;
       setSetup(null), setCode(""), setMsg({ tone: "success", text: t("account.authDone") });
       reload();
     } catch (e) {
@@ -150,7 +151,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Badge tone={on ? "success" : "neutral"}>{on ? t("account.authOn") : t("account.authOff")}</Badge>
         {on ? (
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/authenticator", {}), reload)}>{t("common.remove")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/authenticator", {})), reload)}>{t("common.remove")}</Button>
         ) : !setup ? (
           <Button size="sm" onClick={start}>{t("account.authSetUp")}</Button>
         ) : null}
@@ -217,7 +218,7 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
   };
   const verify = async () => {
     try {
-      await api.send("POST", "/v1/me/phone/verify", { code });
+      if ((await confirm(() => api.send("POST", "/v1/me/phone/verify", { code }))) === undefined) return;
       setSentTo(""), setCode(""), setNumber(""), setMsg({ tone: "success", text: t("account.phoneDone") });
       reload();
     } catch (e) {
@@ -231,7 +232,7 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
       {phone ? (
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span dir="ltr">{phone}</span>
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/phone", {}), reload)}>{t("common.remove")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/phone", {})), reload)}>{t("common.remove")}</Button>
         </div>
       ) : pending && !sentTo ? (
         <>
@@ -266,7 +267,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
     setBusy(true);
     try {
       const credential = await createPasskey(start.options);
-      await api.send("POST", `/v1/me/passkeys/${encodeURIComponent(start.passkeyId)}/verify`, { credential });
+      if ((await confirm(() => api.send("POST", `/v1/me/passkeys/${encodeURIComponent(start.passkeyId)}/verify`, { credential }))) === undefined) return;
       setMade(null);
       setMsg({ tone: "success", text: t(hasSecond ? "passkey.added" : "passkey.addedFirst") });
       reload();
@@ -287,6 +288,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
     }
   };
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  useReturnFocus(!!renaming);
   const [name, setName] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
   const rename = async () => {
@@ -320,7 +322,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
           <span>{k.name || t("account.passkeys")}</span>
           <span style={{ display: "inline-flex", gap: 4 }}>
             <Button size="sm" variant="ghost" onClick={() => (setRenaming(k), setName(k.name))}>{t("account.passkeyRename")}</Button>
-            <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, {}), reload)}>{t("common.remove")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, {})), reload)}>{t("common.remove")}</Button>
           </span>
         </div>
       ))}

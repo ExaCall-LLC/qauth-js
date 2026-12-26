@@ -129,6 +129,9 @@ Change any text with `messages={{ "account.title": "Security" }}`.
 
 ## Changes
 
+- **0.32.1** (2026-12-26): a dialog the screens open gives the keyboard focus back when it closes (to the button that was pressed, else the nearest control). The refusals of the second-step dialog are said in the screen's language, by qAuth's code. The default transport asks qAuth for its texts in the screen's `locale`. Nothing removed.
+- **0.32.0** (2026-12-26): the screens can ask for a second step when qAuth asks for it (`<MyAccount>`: passkey, authenticator code, a code by text, call or WhatsApp, a recovery code), then do what was pressed. English and Arabic. Your proxy must pass `/v1/me/step` (`qauthProxy` does). Nothing removed.
+- **0.31.3** (2026-12-26): the reset-second-steps dialog says that a person who lost their passkey needs "Also remove their passkeys" (EXA-2614). Text only, English and Arabic.
 - **0.31.2** (2026-12-22): fix (EXA-2033): declining an admin handover in `<MyHandovers />` worked but showed "HTTP 204" as an error and left the item on screen. The screens now take a 204 or 205 answer as success with no data. Nothing removed.
 - **0.31.1** (2026-12-22): fixes in `<CodeStep>` / `<CodeDialog>` (EXA-1632): the resend wait could read a second more than it is ("Send again in 31 s" for 30 s), and after a first send refused as too soon the button did not count down or come back; the "wait" alert of a refused send now goes when the wait ends. Nothing removed.
 - **0.31.0** (2026-12-18): orphaned keys no longer exist (EXA-1602): an API key belongs to its organization, not to the person who made it. `<OrgOrphanedKeys>` is deprecated and shows only a short note (it calls nothing; it will be removed next release); `<OrgApiKeys>` has no orphaned state any more.

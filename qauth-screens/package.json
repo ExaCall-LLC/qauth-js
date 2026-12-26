@@ -1,14 +1,22 @@
 {
   "name": "@isdlc.ai/qauth-screens",
-  "version": "0.31.2",
+  "version": "0.32.1",
   "description": "Ready-made qAuth screens for your product: My account (password, authenticator, phone, recovery codes, sessions), organization people and invitations, roles, and company sign-in. They call your backend's qauthProxy (from @isdlc.ai/qauth); English and Arabic.",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && vitest run"
@@ -39,5 +47,7 @@
     "vitest": "2.1.8",
     "@vitejs/plugin-react": "4.3.4"
   },
-  "publishConfig": { "registry": "https://git.qapps.dev/api/packages/isdlc/npm/" }
+  "publishConfig": {
+    "registry": "https://git.qapps.dev/api/packages/isdlc/npm/"
+  }
 }

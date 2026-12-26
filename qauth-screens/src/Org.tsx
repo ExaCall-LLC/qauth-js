@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { Copyable } from "./Copy.js";
 import { useRef, useState } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
@@ -154,6 +155,7 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
   const orgName = orgInfo.data?.name || t("app.thisOrg");
   const [tab, setTab] = useState<"with" | "others">("with");
   const [leaving, setLeaving] = useState<Member | null>(null);
+  useReturnFocus(!!leaving);
   const [msg, setMsg] = useState<Msg>(null);
   // the new organization model (EXA-858): off, or not known yet, this screen is exactly as it was
   const model = useOrgModel(orgId);
@@ -176,6 +178,7 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
   const [selfAsk, setSelfAskState] = useState<{ m: Member; role: BuiltIn } | null>(null);
   const selfRef = useRef<{ m: Member; role: BuiltIn } | null>(null); // the dialog closes itself before it confirms: the choice is kept here
   const setSelfAsk = (x: { m: Member; role: BuiltIn } | null) => { setSelfAskState(x); if (x) selfRef.current = x; };
+  useReturnFocus(!!selfAsk);
   // after any Owner or built-in role change the person's own role may have changed: read it again
   const afterOwnerChange = () => {
     members.reload(), invites.reload(), model.reload();

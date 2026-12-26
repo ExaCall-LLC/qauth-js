@@ -1,3 +1,4 @@
+import { useReturnFocus } from "./focus.js";
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
@@ -55,6 +56,7 @@ export function EditKeyDialog({
   onDone: () => void;
 }) {
   const { t, api, locale } = useScreens();
+  useReturnFocus(true); // shown only while open
   const words = useWords();
   const was = k.permissions ?? [];
   const [name, setName] = useState(k.name);
@@ -158,6 +160,7 @@ export function EditKeyDialog({
 /** The On/off question for one key or token: says what happens, and asks once. `act` makes the call. */
 export function SwitchKeyDialog({ k, disable, act, onClose, onDone }: { k: EditTarget; disable: boolean; act: () => Promise<unknown>; onClose: () => void; onDone: () => void }) {
   const { t } = useScreens();
+  useReturnFocus(true); // shown only while open
   const words = useWords();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
