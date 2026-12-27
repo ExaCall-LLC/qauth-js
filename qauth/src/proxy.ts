@@ -25,7 +25,9 @@
  * X-Accel-Buffering: no).
  */
 
+import { QAuthError } from "./errors.js";
 import { checkedPageOrigin } from "./verify.js";
+
 export interface ProxyOptions {
   /** qAuth's address, e.g. https://auth.example.com */
   baseUrl: string;
@@ -71,7 +73,16 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
     if (method !== "GET" && req.headers.get("x-qauth-request") !== "1") {
       return json(403, "FORBIDDEN", "Missing the x-qauth-request header.");
     }
-    const token = await o.accessToken(req);
+    let token: string | null | undefined;
+    try {
+      token = await o.accessToken(req);
+    } catch (e) {
+      // no token right now (the refresh could not be done) is not "signed out"
+      if (!(e instanceof QAuthError) || e.status === 401) throw e;
+      const res = json(e.status || 503, e.code, e.message);
+      if (e.retryAfter !== undefined) res.headers.set("retry-after", String(e.retryAfter));
+      return res;
+    }
     if (!token) return json(401, "UNAUTHORIZED", "Please sign in.");
     const stream = method === "GET" && /^\/v1\/me\/sessions\/[A-Za-z0-9._~-]+\/events\/?$/.test(path);
     const headers: Record<string, string> = { accept: stream ? "text/event-stream" : "application/json", authorization: `Bearer ${token}` };

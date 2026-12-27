@@ -538,6 +538,7 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.73.1** (2026-12-27): a renewal that fails on qAuth's side is never read as signed out. The forwarder answers 503 `REFRESH_UNAVAILABLE` instead of passing on the API's 401; `qauthProxy` answers 503 instead of failing when `accessToken` cannot renew; a sign-in that returns while qAuth is down answers 503, not `CODE_REFUSED`; `pollDeviceToken` keeps polling while qAuth is unavailable (qAuth EXA-2654). Nothing removed.
 - **0.73.0** (2026-12-27): `pageOrigin` on `qauthProxy` and the backend-for-frontend forwarder, for an app behind a reverse proxy: its fixed public address, told to qAuth as the page a change is for (never build it from the request). Nothing removed.
 - **0.72.2** (2026-12-27): `qauthProxy` and the backend-for-frontend forwarder tell qAuth which page a change is for (`x-qauth-page-origin`), so a passkey is offered only where it can work (qAuth EXA-2621). Nothing removed.
 - **0.72.1** (2026-12-26): `qauthProxy` passes the browser's `Accept-Language` on, so qAuth's messages come in the person's language. Nothing removed.

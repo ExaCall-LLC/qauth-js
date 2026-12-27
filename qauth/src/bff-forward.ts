@@ -212,7 +212,14 @@ export function createForwarder(deps: ForwardDeps, o: ForwardOptions): (req: Req
       // only an API that says the token is the problem (WWW-Authenticate: Bearer error="invalid_token") gets a renewed token; any other 401 is the API's own answer
       if (res.status === 401 && /invalid_token/i.test(res.headers.get("www-authenticate") ?? "")) {
         // the API refused a token that looked fine (e.g. the session was ended at qAuth): renew once and retry
-        const t2 = await deps.accessTokenFor(req, token).catch(() => null);
+        // (when it can't be renewed right now this throws, and the page gets the 503, never the API's 401)
+        let t2: string | null;
+        try {
+          t2 = await deps.accessTokenFor(req, token);
+        } catch (e) {
+          await res.body?.cancel().catch(() => undefined);
+          throw e;
+        }
         if (t2 && t2 !== token) {
           await res.body?.cancel().catch(() => undefined);
           res = await call(t2);

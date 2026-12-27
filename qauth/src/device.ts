@@ -92,13 +92,17 @@ export async function startDeviceSignIn(o: DeviceSignInOptions): Promise<DeviceS
 export async function pollDeviceToken(o: { issuer: string; clientId: string; deviceCode: string; interval?: number; signal?: AbortSignal; fetch?: typeof fetch }): Promise<DeviceTokens> {
   const f = o.fetch ?? fetch;
   let wait = (o.interval ?? 5) * 1000;
+  let unavailable = 0; // answers in a row that qAuth could not serve the poll
   for (;;) {
     if (o.signal?.aborted) throw new Error("aborted");
     const r = await form(f, `${base(o.issuer)}/oauth/v2/token`, { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: o.deviceCode, client_id: o.clientId });
     if (r.status === 200) return r.json as unknown as DeviceTokens;
     const err = String(r.json.error ?? "");
+    // qAuth's own trouble says nothing about the code: ask again, for a while
+    const down = r.status >= 500 && ++unavailable <= 60;
+    if (!down) unavailable = 0;
     if (err === "slow_down") wait += 5000;
-    else if (err !== "authorization_pending") throw Object.assign(new Error(String(r.json.error_description ?? err)), { code: err });
+    else if (!down && err !== "authorization_pending") throw Object.assign(new Error(String(r.json.error_description ?? err)), { code: err });
     await new Promise((res) => setTimeout(res, wait));
   }
 }

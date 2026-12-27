@@ -389,6 +389,8 @@ export class Bff {
     let claims: Record<string, unknown>;
     try {
       const r = await this.tokenCall({ grant_type: "authorization_code", code, redirect_uri: this.o.redirectUri, code_verifier: flow.verifier });
+      // qAuth's own trouble, not the code's
+      if (r.status >= 500 || r.status === 429) return fail(503, "ISSUER_UNAVAILABLE", "qAuth could not be reached. Please try again.");
       if (r.status !== 200) return fail(400, "CODE_REFUSED", "qAuth refused the sign-in code. Please try again.");
       tokens = r.json;
       if (typeof tokens.access_token !== "string" || !tokens.access_token || typeof tokens.id_token !== "string") {
@@ -876,12 +878,14 @@ export class Bff {
         if (!rec) return null;
         if (!due(rec)) return rec;
         const now = this.nowMs();
-        const stillGood = rec.atExp > now;
+        let stillGood = rec.atExp > now;
         if (!rec.rt) {
           if (stillGood) return rec;
           await this.destroy(h, rec); // nothing to renew with
           return null;
         }
+        // a token the API just refused is no good to hand back, however long it has left
+        stillGood &&= rejected === undefined;
         if ((this.failedUntil.get(h) ?? 0) > now) {
           if (stillGood) return rec;
           throw new QAuthError(503, "REFRESH_UNAVAILABLE", "qAuth could not renew the session. Please try again.", undefined, undefined, 5);
