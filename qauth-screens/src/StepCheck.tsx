@@ -7,6 +7,7 @@ import { ScreenError } from "./transport.js";
 import { answerPasskey, passkeysAvailable } from "./webauthn.js";
 import type { MessageKey } from "./i18n.js";
 import { useOnce } from "./once.js";
+import { canAskHere, openStepPopup, waitForStepPopup, type PopupOutcome } from "./stepPopup.js";
 
 /** The ways qAuth offers, in the order it sends them. Others (a newer qAuth's) are left out. */
 const LABELS: Record<string, MessageKey> = {
@@ -40,8 +41,22 @@ export function stepWaysOf(e: unknown): string[] | null {
   return Array.isArray(ways) ? ways.filter((w): w is string => typeof w === "string" && w in LABELS) : [];
 }
 
+/** What the pop-up's end is said as. */
+const POPUP_SAID: Record<Exclude<PopupOutcome, "done">, MessageKey> = {
+  not_done: "step.passkeyFailed", closed: "step.popupClosed", unready: "step.popupUnready", timeout: "step.popupTimeout",
+};
+
+/** The host of qAuth's pop-up for the passkey step, when the refusal offers one (`data.passkeyPopup`). */
+const popupOf = (e: unknown): string | null => {
+  const rp = e instanceof ScreenError ? (e.data as { passkeyPopup?: { rpId?: unknown } } | undefined)?.passkeyPopup?.rpId : null;
+  return typeof rp === "string" && rp ? rp : null;
+};
+
 interface Open {
   ways: string[];
+  /** The pop-up's host ("" = no pop-up), and whether qAuth also takes the passkey from this page. */
+  popup: string;
+  direct: boolean;
   done: () => void;
   cancel: () => void;
 }
@@ -62,21 +77,30 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   const [busy, setBusy] = useState(false);
   // the passkey was found not to work from this page or browser: it is no longer offered
   const [noPasskey, setNoPasskey] = useState(false);
+  // where the passkey is asked: here or in the pop-up (null = not known yet)
+  const [inPopup, setInPopup] = useState<boolean | null>(false);
+  const [waiting, setWaiting] = useState(false);
+  const stopPopup = useRef<() => void>(() => {});
   // the request the dialog is for; null once it is closed or the page left, so
   // that an answer arriving later does nothing
   const current = useRef<object | null>(null);
-  useEffect(() => () => void (current.current = null), []);
+  useEffect(() => () => ((current.current = null), stopPopup.current()), []);
   useReturnFocus(!!open);
-  const { once } = useOnce(); // tied to the dialog's opening: one left running does not hold back the next
+  const { once, isRunning } = useOnce(); // tied to the dialog's opening: one left running does not hold back the next
 
   const through = useCallback(<T,>(run: () => Promise<T>): Promise<T | undefined> => {
     return run().catch((e) => {
-      const ways = stepWaysOf(e);
-      if (ways === null) throw e;
+      const offered = stepWaysOf(e);
+      if (offered === null) throw e;
+      const popup = popupOf(e) ?? "";
+      const direct = offered.includes("passkey");
+      const ways = popup && !direct ? ["passkey", ...offered] : offered;
       return new Promise<T | undefined>((resolve, reject) => {
-        setWay(ways[0] ?? ""), setStep(null), setCode(""), setErr(null), setBusy(false), setNoPasskey(false);
-        current.current = {};
-        setOpen({ ways, done: () => void run().then(resolve, reject), cancel: () => resolve(undefined) });
+        setWay(ways[0] ?? ""), setStep(null), setCode(""), setErr(null), setBusy(false), setNoPasskey(false), setWaiting(false);
+        const mine = (current.current = {});
+        setInPopup(!popup ? false : !direct ? true : null);
+        if (popup && direct) void canAskHere(popup).then((here) => current.current === mine && setInPopup(!here));
+        setOpen({ ways, popup, direct, done: () => void run().then(resolve, reject), cancel: () => resolve(undefined) });
       });
     });
   }, []);
@@ -91,6 +115,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
 
   const close = () => {
     current.current = null;
+    stopPopup.current();
     open?.cancel();
     setOpen(null);
   };
@@ -104,8 +129,37 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
     setWay(w), setStep(null), setCode(""), setErr(null);
   };
   const refusal = (e: unknown) => (e instanceof ScreenError && REFUSALS[e.code] ? t(REFUSALS[e.code]!) : null);
+  // the passkey in qAuth's pop-up: the window is opened in the press itself
+  const startInPopup = () => {
+    if (isRunning(current.current)) return;
+    const w = openStepPopup();
+    if (!w) return setErr(t("step.popupBlocked"));
+    void once(async () => {
+      setErr(null), setBusy(true), setWaiting(true);
+      const mine = current.current;
+      const closed = () => current.current !== mine;
+      try {
+        const s = await api.send<{ step: string; popupUrl: string }>("POST", "/v1/me/step", { way: "passkey", popup: true, origin: window.location.origin });
+        if (closed()) return void w.close();
+        const asked = waitForStepPopup(w, s.popupUrl, s.step, locale);
+        stopPopup.current = asked.stop;
+        const out = await asked.done;
+        if (closed()) return;
+        if (out === "done") passed();
+        else setErr(t(POPUP_SAID[out])), window.focus();
+      } catch (e) {
+        w.close();
+        if (closed()) return;
+        if (ended(e)) return close();
+        if (notHere(e)) setNoPasskey(true), setWay(open?.ways.find((x) => x !== "passkey") ?? "");
+        else setErr(refusal(e) ?? t("step.passkeyFailed"));
+      } finally {
+        if (!closed()) setBusy(false), setWaiting(false);
+      }
+    }, current.current);
+  };
   // asks qAuth to start the way: a code is sent, or (passkey) the browser is asked at once
-  const start = () => once(async () => {
+  const start = () => (way === "passkey" && inPopup ? startInPopup() : once(async () => {
     setErr(null), setBusy(true);
     const mine = current.current;
     const closed = () => current.current !== mine;
@@ -123,13 +177,15 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
       if (closed()) return; // a later opening of the dialog is not told about this one
       if (ended(e)) return close(); // the "signed out" window says it
       if (way !== "passkey") setErr(refusal(e) ?? (e instanceof ScreenError ? e.message : t("step.err.send")));
-      else if (notHere(e)) {
+      else if (notHere(e) && open?.popup) {
+        setInPopup(true), setErr(t("step.popupNext"));
+      } else if (notHere(e)) {
         setNoPasskey(true), setWay(open?.ways.find((w) => w !== "passkey") ?? ""), setStep(null), setCode("");
       } else setErr(refusal(e) ?? t("step.passkeyFailed"));
     } finally {
       if (!closed()) setBusy(false);
     }
-  }, current.current);
+  }, current.current));
   const verify = () => once(async () => {
     setErr(null), setBusy(true);
     const mine = current.current;
@@ -155,12 +211,18 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   const others = ways.filter((w) => w !== way);
   // nothing left to ask here: a new sign-in is the way on, when the person says so
   const stuck = !!open && ways.length === 0;
+  // neither the page nor a pop-up: a new sign-in is named only where the app offers one
+  const why: MessageKey = ways.includes("email") ? "step.whyEmail"
+    : ways.length ? (way === "passkey" && inPopup ? "step.popupWhy" : "step.why")
+    : noPasskey ? (onSignInAgain ? "step.passkeyNotHere" : "step.passkeyNowhere")
+    : onSignInAgain ? "step.stuck" : "step.stuckAsk";
   const dialog = (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) close(); }} title={t("common.confirmTitle")}>
       {open ? (
         <div ref={frame} dir={dir} lang={locale} style={{ display: "grid", gap: 12 }}>
           {err ? <Alert tone="danger">{err}</Alert> : null}
-          <p style={{ margin: 0 }}>{t(ways.includes("email") ? "step.whyEmail" : ways.length ? "step.why" : noPasskey ? "step.passkeyNotHere" : "step.stuck")}</p>
+          <p style={{ margin: 0 }}>{t(why)}</p>
+          {waiting ? <p role="status" style={{ margin: 0 }}>{t("step.popupWaiting")}</p> : null}
           {noPasskey && !stuck ? <Alert tone="info">{t("step.passkeyNotHereOther")}</Alert> : null}
           {stuck && onSignInAgain ? (
             <div><Button type="button" variant="primary" onClick={() => { close(); onSignInAgain(); }}>{t("ended.signIn")}</Button></div>
@@ -177,7 +239,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
               </div>
             </form>
           ) : way ? (
-            <div><Button type="button" variant="primary" onClick={() => void start()} disabled={busy}>{t(LABELS[way]!)}</Button></div>
+            <div><Button type="button" variant="primary" onClick={() => void start()} disabled={busy || (way === "passkey" && inPopup === null)}>{t(LABELS[way]!)}</Button></div>
           ) : null}
           {others.map((w) => (
             <div key={w}><Button type="button" variant="ghost" onClick={() => choose(w)} disabled={busy}>{t(LABELS[w]!)}</Button></div>

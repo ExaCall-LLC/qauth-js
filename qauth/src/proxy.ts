@@ -25,6 +25,7 @@
  * X-Accel-Buffering: no).
  */
 
+import { checkedPageOrigin } from "./verify.js";
 export interface ProxyOptions {
   /** qAuth's address, e.g. https://auth.example.com */
   baseUrl: string;
@@ -33,6 +34,14 @@ export interface ProxyOptions {
   /** The signed-in person's access token from YOUR session (null = not signed in). */
   accessToken: (req: Request) => Promise<string | null> | string | null;
   fetch?: typeof fetch;
+  /**
+   * Your app's own public address (e.g. "https://app.example.com"), for an app
+   * behind a reverse proxy: qAuth is told it as the page a change is for, so it
+   * offers only second steps that work there. It must be your fixed public
+   * address: never build it from the request (Host, Origin, X-Forwarded-*).
+   * Default: the request's Origin header.
+   */
+  pageOrigin?: string;
 }
 
 const allowed = /^\/v1\/(me|orgs)(\/[A-Za-z0-9._~-]+)*\/?$|^\/v1\/verifications(\/[A-Za-z0-9_-]+\/(resend|check))?\/?$|^\/v1\/codes\/?$/;
@@ -48,6 +57,7 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
   const base = o.baseUrl.replace(/\/+$/, "");
   const mount = "/" + o.mount.replace(/^\/+|\/+$/g, "");
   const f = o.fetch ?? globalThis.fetch.bind(globalThis);
+  const fixed = checkedPageOrigin(o.pageOrigin);
   return async (req: Request) => {
     const url = new URL(req.url);
     const raw = url.pathname; // still percent-encoded
@@ -69,7 +79,7 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
     if (language) headers["accept-language"] = language;
     let body: string | undefined;
     // which page a change is for: qAuth then offers only second steps that work there
-    const page = method === "GET" ? null : req.headers.get("origin");
+    const page = method === "GET" ? null : (fixed ?? req.headers.get("origin"));
     if (page) headers["x-qauth-page-origin"] = page;
     if (method !== "GET") {
       body = await req.text();

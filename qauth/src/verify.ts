@@ -492,6 +492,13 @@ export function secureUrl(u: string): boolean {
   return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
+/** `pageOrigin` as an app may set it: a plain https origin (http on this machine). Anything else is a mistake, said at start. */
+export function checkedPageOrigin(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  if (!secureUrl(v) || v.includes("*") || new URL(v).origin !== v) throw new Error(`pageOrigin must be your app's own address like "https://app.example.com" (no path), not ${JSON.stringify(v)}`);
+  return v;
+}
+
 function mapJoseError(e: unknown): QAuthError {
   if (e instanceof QAuthError) return e;
   if (e instanceof KeysFetchFailed) return refuse(TokenErrorCode.KeysUnavailable, "Could not fetch the issuer's keys. Please try again.", e);

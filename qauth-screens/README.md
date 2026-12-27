@@ -127,8 +127,29 @@ What each person can do is decided by qAuth (admins, managers, members), so the 
 screen shows refusals as messages; show the org screens to the roles that use them.
 Change any text with `messages={{ "account.title": "Security" }}`.
 
+**`onSignInAgain` (optional, a last resort).** Nobody is sent to sign in again for an action: leave it out and the
+screens never offer it. An app that wants to offer it where nothing else works (a passkey that can't be used on the
+page, an ended sign-in) passes a function that starts a sign-in with **`prompt=login`** and returns to the same page.
+An ordinary sign-in link is not enough: qAuth still has the person signed in, signs them straight back in with that
+session, and they are exactly where they were. The screens call it only when the person presses the button. **A new sign-in does not always pass a second step:** with the app's **Step-up** switch on, `prompt=login` always
+asks for one; with it off, a sign-in after a password can pass none (a remembered device, or an app that asks no
+second step), and the person then meets the same message. It helps when they sign in with their passkey.
+
+```tsx
+const signInAgain = () =>
+  location.assign(`/auth/login?prompt=login&returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+<QAuthScreens basePath="/qauth" onSignInAgain={signInAgain}>…</QAuthScreens>
+```
+
+Your sign-in route passes `prompt` on. With the backend-for-frontend kits, on that route:
+`bff.login(req, { authorizeParams: { prompt: "login" } })` (TypeScript), or
+`bff.LoginWith(w, r, qauth.LoginOptions{AuthorizeParams: map[string]string{"prompt": "login"}})` (Go). Pass it only
+when your own request asked for it.
+
 ## Changes
 
+- **0.33.0** (2026-12-27): a passkey the page can't use (Firefox, a page past the browser's list) is asked in qAuth's own small window ([what your page needs](../../docs/passkeys.md#what-a-host-page-needs)): no `same-origin` Cross-Origin-Opener-Policy, and `allow-popups` if sandboxed. Without `onSignInAgain` no text says to sign in again. Includes everything of 0.32.4, which was not released on its own.
+- **0.32.4** (2026-12-27): fixes (EXA-2621). Recent activity says "Refused" only for a real refusal: a change stopped for a second step or a code keeps its name and says "Not done: …"; something that did not work says so. New `signOutScope` for apps that share one address. After your own sign-out `<IdleWarning>` says you signed out, not "from another device" (`signedOutByYou()` for your own window). On a phone the sessions list is one column, so "Sign out" needs no sideways scrolling. Device rows go when the sign-in is over. Nothing removed.
 - **0.32.3** (2026-12-27): fixes (EXA-2621). A passkey that can't be used on the page is no longer offered; the step says to sign in again, with a button when you pass `onSignInAgain`. A cancelled passkey prompt says so. A 401 for an ended or invalid token opens the "You were signed out" window (once, also beside `<IdleWarning>`); new `endedNotice={false}` with `onEnded` for an app with its own window (`onEnded` may answer false when the sign-in is still there). Recent activity says when you did something to someone else's account. Recent activity uses plain names. No text names qAuth. Fields are 16px on touch devices, so iOS no longer zooms in. Nothing removed.
 - **0.32.2** (2026-12-27): fix (EXA-2636). **Sent once:** a double press, Enter twice or a press during a slow answer no longer sends a change again, in: `<MyAccount>` (password, authenticator, phone, preferred way, passkeys, recovery codes, sessions, handovers), the second-step and email-check dialogs, `<MyTokens>`, `<MyDevices>`, `<DeviceApproval>`, `<ConfirmAction>`, sending a code again (`<CodeStep>`), `<OrgMembers>` (roles, invitations, access, removal, password and second-step resets), `<OrgRoles>` (new, clone, remove), company sign-in, branding and domain, child organizations, handover, API keys, `<RecordAccess>`, waiting changes, parent requests, app access, levels and undo links. **Not covered:** the role picker of `<OrgRoles>` (each pick saves the whole list). The buttons stay off until the list has been read again. **Focus:** after a change the keyboard focus returns to the same button, without scrolling the page; if that button is gone (a removed row) it goes to the heading of its section, never to another control (this replaces 0.32.1's "nearest control", also for dialogs; when the whole section is gone the focus is left alone). Table rows are no longer drawn anew on each change. **Another organization:** when `orgId` (or the app, or the record) changes, the organization screens, `<RecordAccess>` and `<ResetSecondSteps>` (its `path`) start afresh: open dialogs, typed values and messages of the one before are dropped, and nothing of it is sent to the new one. The handover dialog stays to show its result. **Dialogs:** the email check can be closed while its change runs (the buttons stay off until the answer, which is still shown); Cancel of `<ConfirmAction>` stays usable while your `onVerified` runs; a late answer no longer closes a dialog opened since for: inviting, editing a person's roles, giving record access, editing or switching a key or token. Nothing removed.
 - **0.32.1** (2026-12-26): a dialog the screens open gives the keyboard focus back when it closes (to the button that was pressed, else the nearest control). The refusals of the second-step dialog are said in the screen's language, by qAuth's code. The default transport asks qAuth for its texts in the screen's `locale`. Nothing removed.

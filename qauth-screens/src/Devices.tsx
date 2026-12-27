@@ -6,8 +6,9 @@ import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useColumns } from "./columns.js";
 import { ScreenError } from "./transport.js";
-import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { Note, Section, useLoad, useReadAgain, type Msg } from "./shared.js";
 import { useOnce } from "./once.js";
+import { bySelf } from "./selfSignOut.js";
 
 type DeviceType = "tv" | "phone" | "computer" | "other";
 
@@ -78,12 +79,13 @@ function devices(t: (k: never, p?: Record<string, string | number>) => string, l
  * `app`: the app whose counts to show first (default: the first one).
  */
 export function MyDevices({ app, session }: { app?: string; session?: string }) {
-  const { t, api, locale } = useScreens();
+  const { t, api, locale, scope } = useScreens();
   const [appId, setAppId] = useState(app ?? "");
   const q = new URLSearchParams();
   if (appId) q.set("app", appId);
   if (session) q.set("session", session);
   const list = useLoad<DeviceList>(`/v1/me/devices${q.size ? `?${q}` : ""}`);
+  const over = useReadAgain(list);
   const [msg, setMsg] = useState<Msg>(null);
   const [rename, setRename] = useState<Device | null>(null);
   useReturnFocus(!!rename);
@@ -129,7 +131,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
       render: (r) => (
         <span style={{ display: "inline-flex", gap: 4 }}>
           <Button size="sm" variant="ghost" onClick={() => (setRename(r), setName(r.name), setShared(r.shared))}>{t("devices.rename")}</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.send("DELETE", `/v1/me/devices/${encodeURIComponent(r.id)}`))}>{t("account.end")}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => bySelf(r.current ? "current" : null, () => api.send("DELETE", `/v1/me/devices/${encodeURIComponent(r.id)}`), scope))}>{t("account.end")}</Button>
         </span>
       ),
     },
@@ -155,7 +157,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
         ))}
       </div>
       {data?.otherDevices ? <Alert tone="info">{t("devices.otherDevices", { n: data.otherDevices })}</Alert> : null}
-      <Table<Device> data={data?.devices ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
+      <Table<Device> data={over ? [] : (data?.devices ?? [])} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {tvs > 0 ? (
           <Button
@@ -163,7 +165,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
             disabled={busy}
             onClick={() =>
               // your own device stays when the session is known; "all TVs" otherwise means all of them
-              run(() => api.send("DELETE", `/v1/me/devices?type=tv&${session ? `session=${encodeURIComponent(session)}` : "includeCurrent=true"}`, {}))
+              run(() => bySelf(!session && here?.type === "tv" ? "current" : null, () => api.send("DELETE", `/v1/me/devices?type=tv&${session ? `session=${encodeURIComponent(session)}` : "includeCurrent=true"}`, {}), scope))
             }
           >
             {t("devices.signOutTvs")}

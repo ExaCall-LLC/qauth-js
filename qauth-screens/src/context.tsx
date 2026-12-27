@@ -11,6 +11,8 @@ interface Ctx {
   t: T;
   locale: Locale;
   onSignInAgain?: () => void;
+  /** Which app's sessions these screens are of (the person's own sign-out is told to watchers of the same). */
+  scope: string;
   /** The same calls without opening the "signed out" window: for a watcher that says it itself. */
   quiet: Transport;
 }
@@ -45,11 +47,17 @@ export interface QAuthScreensProps {
    * call then shows its own error, and nothing is closed or said.
    */
   onEnded?: () => void | boolean | Promise<void | boolean>;
+  /**
+   * Apps that share one address (origin): a name for this one, so that a
+   * sign-out here is not said as the person's own by another's window.
+   * Default: `basePath`.
+   */
+  signOutScope?: string;
   children: ReactNode;
 }
 
 /** Wrap the screens once; they talk to your backend's proxy. */
-export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, transport, onSignInAgain, endedNotice = true, onEnded, children }: QAuthScreensProps) {
+export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, transport, onSignInAgain, endedNotice = true, onEnded, signOutScope, children }: QAuthScreensProps) {
   // the callback by reference: a new arrow on each render never rebuilds the transport (or reloads the screens)
   const signIn = useRef(onSignInAgain);
   signIn.current = onSignInAgain;
@@ -66,8 +74,8 @@ export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, tra
     return { api: plainAnswers(raw, t, async () => {
       if ((await told.current?.()) === false) return false;
       setEnded(true);
-    }), quiet: plainAnswers(raw, t, () => undefined), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
-  }, [basePath, locale, messages, transport, hasSignIn]);
+    }), quiet: plainAnswers(raw, t, () => undefined), t, locale, scope: signOutScope ?? basePath, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
+  }, [basePath, locale, messages, transport, hasSignIn, signOutScope]);
   return (
     <C.Provider value={value}>
       <div dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>

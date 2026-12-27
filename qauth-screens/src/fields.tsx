@@ -16,11 +16,15 @@ export const Textarea = forwardRef(function Textarea({ style, ...rest }: Compone
   return <KitArea ref={ref} {...rest} style={sized(style)} />;
 });
 
-/** A list's search box is drawn by the kit inside its own pop-up (contentClassName "qauth-touch"): its size comes from a rule. */
+/**
+ * A list's search box is drawn by the kit inside its own pop-up (contentClassName "qauth-touch"): its size comes from a rule.
+ * A constructed sheet, not a <style> element: a page with a strict Content-Security-Policy blocks those.
+ */
+let touched = false;
 export function touchStyle(): void {
-  if (document.getElementById("qauth-touch")) return;
-  const el = document.createElement("style");
-  el.id = "qauth-touch";
-  el.textContent = "@media (pointer: coarse){.qauth-touch input{font-size:16px !important}}";
-  document.head.appendChild(el);
+  if (touched || typeof CSSStyleSheet === "undefined" || !document.adoptedStyleSheets) return;
+  touched = true;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("@media (pointer: coarse){.qauth-touch input{font-size:16px !important}}");
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }

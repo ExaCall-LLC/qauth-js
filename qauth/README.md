@@ -538,6 +538,7 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.73.0** (2026-12-27): `pageOrigin` on `qauthProxy` and the backend-for-frontend forwarder, for an app behind a reverse proxy: its fixed public address, told to qAuth as the page a change is for (never build it from the request). Nothing removed.
 - **0.72.2** (2026-12-27): `qauthProxy` and the backend-for-frontend forwarder tell qAuth which page a change is for (`x-qauth-page-origin`), so a passkey is offered only where it can work (qAuth EXA-2621). Nothing removed.
 - **0.72.1** (2026-12-26): `qauthProxy` passes the browser's `Accept-Language` on, so qAuth's messages come in the person's language. Nothing removed.
 - **0.72.0** (2026-12-26): for apps that create organizations from their own admin interface (qAuth EXA-2603). `org.existingOrgs.find(email, apiId)` (each row says `ownerEmailProven`) and `.bringIn(orgId, apiId, levelIds)` (also on the management-token client): the organizations a person already owns, and bringing one with no parent in an API under the tenant organization there. `sendInvitation: false` on `subOrgs.create`, `subOrgs.inviteFirstAdmin`, `orgs.create` and `org.inviteFirstAdmin` names a first admin and tells nobody until `resendFirstAdmin`. `Org.firstAdminStatus`. Needs a qAuth server with EXA-2603. Nothing removed.

@@ -7,12 +7,14 @@ import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useColumns } from "./columns.js";
 import type { MessageKey } from "./i18n.js";
-import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
+import { Note, Section, useConfirm, useLoad, type Msg , useReadAgain } from "./shared.js";
 import { createPasskey, passkeysAvailable } from "./webauthn.js";
 import { MyTokens } from "./Tokens.js";
 import { RecentActivity } from "./Activity.js";
 import { MyHandovers } from "./MyHandovers.js";
 import { useOnce } from "./once.js";
+import { bySelf, type SignOutMark } from "./selfSignOut.js";
+import { useNarrow } from "./narrow.js";
 
 interface Security {
   email: string;
@@ -382,33 +384,45 @@ function RecoverySection({ left, reload }: { left: number; reload: () => Promise
 }
 
 function SessionsSection() {
-  const { t, api, locale, onSignInAgain } = useScreens();
+  const { t, api, locale, onSignInAgain, scope } = useScreens();
   const list = useLoad<Session[]>("/v1/me/sessions");
+  const gone = useReadAgain(list);
   const [msg, setMsg] = useState<Msg>(null);
   // from your app qAuth lists only this app's own sessions, and counts the person's others (EXA-1095)
   const others = Number(list.meta?.otherSessions ?? 0);
   const { busy, once } = useOnce();
-  const end = async (path: string) => {
+  const end = async (path: string, mark: SignOutMark) => {
     try {
-      await api.send("DELETE", path);
+      await bySelf(mark, () => api.send("DELETE", path), scope);
       await list.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
-  const endAll = () => run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/sessions", {}), list.reload);
+  const endAll = () => run(msgSetter(setMsg), () => bySelf("all", () => api.send("DELETE", "/v1/me/sessions", {}), scope), list.reload);
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : undefined);
-  const cols = useColumns<Session>([
+  const out = (r: Session) => <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => end(`/v1/me/sessions/${encodeURIComponent(r.id)}`, { session: r.id }))}>{t("account.end")}</Button>;
+  // on a phone three columns push the button past the card: one column, the button under the device
+  const narrow = useNarrow();
+  const cols = useColumns<Session>(narrow ? [
+    { field: "device", header: t("account.device"), render: (r) => (
+      <div style={{ display: "grid", gap: 4, justifyItems: "start", overflowWrap: "anywhere" }}>
+        <span>{r.device || "—"}</span>
+        <span style={{ fontSize: 13, opacity: 0.75 }}>{t("account.lastUsed")}: {when(r.lastUsed)}</span>
+        {out(r)}
+      </div>
+    ) },
+  ] : [
     { field: "device", header: t("account.device"), render: (r) => r.device || "—" },
     { field: "lastUsed", header: t("account.lastUsed"), render: (r) => when(r.lastUsed) },
-    { field: "id", header: "", render: (r) => <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => end(`/v1/me/sessions/${encodeURIComponent(r.id)}`))}>{t("account.end")}</Button> },
+    { field: "id", header: "", render: out },
   ], scopeOf("me"));
   return (
     <Section title={t("account.sessions")} hint={t("account.endAllHint")}>
       <Note msg={msg} />
       {list.status === 401 && list.error ? <Note msg={{ tone: "danger", text: list.error }} /> : null}
       {list.status === 401 && list.error === t("ended.body") && onSignInAgain ? <div><Button variant="primary" onClick={onSignInAgain}>{t("ended.signIn")}</Button></div> : null}
-      <Table<Session> data={list.status === 401 ? [] : (list.data ?? [])} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
+      <Table<Session> data={gone ? [] : (list.data ?? [])} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       {others > 0 ? <Alert tone="info">{t("account.otherSessions", { n: others })}</Alert> : null}
       <div><Button variant="ghost" onClick={() => void once(endAll)} disabled={busy}>{t("account.endAll")}</Button></div>
     </Section>

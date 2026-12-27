@@ -89,7 +89,8 @@ describe("a passkey this page can't use (EXA-2621)", () => {
     const { el } = await render(account(tr));
     await remove(el);
     await click(button("Use my passkey"));
-    expect(said()).toContain(NOT_HERE);
+    expect(said()).toContain("Your passkey can't be used on this page. Ask your administrator.");
+    expect(said()).not.toContain("Sign in again");
     expect(button("Sign in again")).toBeUndefined();
   });
 

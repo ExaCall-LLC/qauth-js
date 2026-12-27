@@ -354,3 +354,12 @@ test("the page a change is for goes upstream as a hint, never the caller's own (
   assert.equal(f.calls[0].headers.get("origin"), null);
   assert.equal(f.calls[1].headers.get("x-qauth-page-origin"), null);
 });
+
+test("an app's fixed public address is the page a change is for (EXA-2621)", async () => {
+  const f = await rig({ pageOrigin: "https://app.acme.test" });
+  await f.call("/api/qphone/v1/x", { method: "POST", headers: { "x-qauth-request": "1", origin: "https://other.test" } });
+  await f.call("/api/qphone/v1/x");
+  assert.equal(f.calls[0].headers.get("x-qauth-page-origin"), "https://app.acme.test");
+  assert.equal(f.calls[1].headers.get("x-qauth-page-origin"), null);
+  assert.throws(() => f.s.bff.forwarder({ mount: "/api", upstreams: { a: { baseUrl: "https://a.example", paths: [/^\/.*$/] } }, pageOrigin: "https://a.example/x" }), /pageOrigin/);
+});

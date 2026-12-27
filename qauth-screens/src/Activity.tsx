@@ -13,6 +13,7 @@ interface Event {
   actorName?: string;
   appName?: string;
   ip?: string;
+  reason?: string;
   userAgent?: string;
   at: string;
 }
@@ -126,6 +127,19 @@ const ABOUT_PEOPLE = /^(account|accounts|orgs\.members|users|tenants\.admins|tea
 /** The first part of the types qAuth writes for administrative work (a person who does it sees it in their own list). */
 const ADMIN = /^(agent|agent-access|agent-clients|agent-exchange|agent-keys|agent-trust|agents|alert|api-access|app-access|app-permissions|app-roles|apps|audit|authorities|automations|channels|clients|console-name|console-sessions|definition-security|design|directories|grants|issuer|keys|management-tokens|mcp-servers|microsoft-app|pending-actions|platform|platform-channels|platform-management-tokens|record-access|records|removing-addresses|settings|setup|setup-keys|signin-reuse|signin-rules|staff-move|system|team|tenants|token|verification-messages|verification-settings|verification-templates|workflow|workflow-settings)(\.|$)/;
 
+/** A change qAuth asked something for first keeps its own name (whatever was tried is named) and says why it was not done. */
+const NOT_DONE: Partial<Record<string, MessageKey>> = {
+  STEP_NEEDED: "activity.notDoneStep", CODE_NEEDED: "activity.notDoneCode", EMAIL_CHECK_NEEDED: "activity.notDoneCode",
+};
+/** Alerts qAuth keeps as "failed": what they name did happen. */
+const ALERTS = ["accounts.second_steps.reset_unnotified", "accounts.second_steps.reenrol_unchecked"];
+
+const badgeOf = (e: Event): MessageKey | null => {
+  if (!e.result || e.result === "success" || (e.result === "failed" && ALERTS.includes(e.type))) return null;
+  if (e.result === "failed") return "activity.failed";
+  return NOT_DONE[e.reason ?? ""] ?? "activity.refused";
+};
+
 /** Never a code: an event with no name of its own says what kind of thing happened. */
 const nameOf = (type: string): MessageKey =>
   LABELS[type] ?? (type.startsWith("agent.") ? "activity.ev.agentActivity" : /^(org|orgs|org-domains|org-levels|org-model|org-moves)(\.|$)/.test(type) ? "activity.ev.orgChange" : ADMIN.test(type) ? "activity.ev.adminChange" : "activity.ev.other");
@@ -159,7 +173,7 @@ export function RecentActivity({ limit = 20 }: { limit?: number }) {
       render: (r) => (
         <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
           {t(labelOf(r))}
-          {r.result && r.result !== "success" ? <Badge tone="warning">{t("activity.refused")}</Badge> : null}
+          {badgeOf(r) ? <Badge tone="warning">{t(badgeOf(r)!)}</Badge> : null}
         </span>
       ),
     },

@@ -106,3 +106,23 @@ test("qauthProxy tells qAuth which page a change is for, so it offers only ways 
   assert.equal("origin" in seen[0], false);
   assert.equal("x-qauth-page-origin" in seen[1], false);
 });
+
+test("the page's address for qAuth: what the app set as Origin, or its fixed public address (EXA-2621)", async () => {
+  const seen = [];
+  const make = (extra) => qauthProxy({ baseUrl: "https://q.test", mount: "/qauth", accessToken: () => "t", ...extra,
+    fetch: async (url, init) => { seen.push(init.headers); return new Response("{}", { headers: { "content-type": "application/json" } }); } });
+  const change = (headers = {}) => new Request("http://10.0.0.5:3000/qauth/v1/me/authenticator", { method: "DELETE", headers: { "x-qauth-request": "1", ...headers } });
+  // an app behind a reverse proxy that sets Origin before the proxy sees the request keeps working
+  await make({})(change({ origin: "https://app.acme.test" }));
+  assert.equal(seen.at(-1)["x-qauth-page-origin"], "https://app.acme.test");
+  // or names its fixed public address once
+  await make({ pageOrigin: "https://app.acme.test" })(change({ origin: "http://10.0.0.5:3000" }));
+  assert.equal(seen.at(-1)["x-qauth-page-origin"], "https://app.acme.test");
+  await make({ pageOrigin: "https://app.acme.test" })(change());
+  assert.equal(seen.at(-1)["x-qauth-page-origin"], "https://app.acme.test");
+  await make({ pageOrigin: "https://app.acme.test" })(new Request("http://10.0.0.5/qauth/v1/me/security"));
+  assert.equal("x-qauth-page-origin" in seen.at(-1), false);
+  for (const bad of ["app.acme.test", "https://app.acme.test/path", "http://app.acme.test", "https://*.acme.test", ""]) {
+    assert.throws(() => make({ pageOrigin: bad }), /pageOrigin/, bad);
+  }
+});

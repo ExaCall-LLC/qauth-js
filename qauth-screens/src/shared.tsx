@@ -34,6 +34,24 @@ export function useLoad<T>(path: string | null): { data: T | undefined; meta: Re
   return { data, meta, error, status, loading, reload };
 }
 
+/**
+ * A list answered 401 while the sign-in is still there (the app's `onEnded`
+ * said so) is read once more. Answers whether the sign-in is over.
+ */
+export function useReadAgain(list: { status: number | null; error: string | null; reload: () => Promise<void> }): boolean {
+  const { t } = useScreens();
+  const over = list.status === 401 && list.error === t("ended.body");
+  const tried = useRef(false);
+  useEffect(() => {
+    if (!list.error) tried.current = false;
+    else if (list.status === 401 && !over && !tried.current) {
+      tried.current = true;
+      void list.reload();
+    }
+  }, [list.status, list.error, over, list.reload]);
+  return over;
+}
+
 export function Section({ title, hint, children }: { title: ReactNode; hint?: ReactNode; children: ReactNode }) {
   return (
     <Card>

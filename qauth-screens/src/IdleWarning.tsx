@@ -4,6 +4,7 @@ import { Button, Dialog } from "@isdlc.ai/ui";
 import { watchIdle, type IdleWarning as Warning, type IdleWatch, type SessionEnd, type SessionState } from "@isdlc.ai/qauth";
 import { useScreens } from "./context.js";
 import { useEndNotice } from "./endNotice.js";
+import { signedOutByYou } from "./selfSignOut.js";
 import type { MessageKey } from "./i18n.js";
 
 export interface IdleWarningProps {
@@ -46,10 +47,12 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
  * closed; this only makes the end visible and avoidable.
  */
 export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAfterSeconds = 3, warnSeconds = 60, pollSeconds }: IdleWarningProps) {
-  const { t, quiet: api } = useScreens(); // its own notice says the end
+  const { t, quiet: api, scope } = useScreens(); // its own notice says the end
   const [warn, setWarn] = useState<Warning | null>(null);
   useReturnFocus(!!warn);
   const [over, setOver] = useState<SessionEnd | null>(null);
+  // the person's own sign-out is said as theirs, not as "from another device"
+  const [own, setOwn] = useState<ReturnType<typeof signedOutByYou>>(null);
   const watch = useRef<IdleWatch | null>(null);
   const ended = useRef(onEnded);
   ended.current = onEnded;
@@ -58,6 +61,8 @@ export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAft
 
   useEffect(() => {
     if (!sessionId) return;
+    signedOutByYou(); // listen to the other tabs
+    const since = Date.now();
     const path = `/v1/me/sessions/${encodeURIComponent(sessionId)}`;
     const w = watchIdle({
       sessionId,
@@ -73,6 +78,7 @@ export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAft
       onActive: () => setWarn(null),
       onEnded: (r) => {
         setWarn(null);
+        setOwn(r === "signed_out" ? signedOutByYou(sessionId, since, scope) : null);
         setOver(r);
         ended.current(r);
       },
@@ -98,7 +104,7 @@ export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAft
         size="sm"
         onOpenChange={() => undefined}
         title={t("ended.title")}
-        description={t(endedKey(over))}
+        description={t(own === "everywhere" ? "ended.self" : own === "here" ? "ended.here" : endedKey(over))}
         footer={<Button onClick={onSignIn}>{t("ended.signIn")}</Button>}
       />
     );

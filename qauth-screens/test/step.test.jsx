@@ -140,15 +140,16 @@ describe("STEP_NEEDED: the screens ask for the second step, then do what was pre
     const { el, unmount } = await render(<QAuthScreens transport={passkeyWorld(["passkey"])}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
     await click(newCodes(el));
     await click(button("Use my passkey"));
-    expect(document.body.textContent).toContain("Your passkey can't be used on this page.");
-    expect(document.body.textContent).toContain("private window");
+    expect(document.body.textContent).toContain("Your passkey can't be used on this page. Ask your administrator.");
+    expect(document.body.textContent).not.toContain("Sign in again");
     await unmount();
   });
 
   it("no way at all: says what to do instead", async () => {
     const { el, unmount } = await render(<QAuthScreens transport={refusing(base, [], ["POST /v1/me/recovery-codes"])}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
     await click(newCodes(el));
-    expect(document.body.textContent).toContain("private window");
+    expect(document.body.textContent).toContain("Ask your administrator.");
+    expect(document.body.textContent).not.toContain("Sign in again");
     await unmount();
   });
 

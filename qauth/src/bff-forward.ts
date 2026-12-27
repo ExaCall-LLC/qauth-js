@@ -17,7 +17,7 @@
  * - redirects from the upstream are never followed or passed on.
  */
 import { QAuthError } from "./errors.js";
-import { secureUrl } from "./verify.js";
+import { checkedPageOrigin, secureUrl } from "./verify.js";
 import { errorJson, readCapped } from "./bff-util.js";
 
 export interface Upstream {
@@ -63,6 +63,14 @@ export interface ForwardOptions {
   maxResponseBytes?: number;
   /** Timeout of a call that is not a stream, in ms. Default 30000. */
   timeoutMs?: number;
+  /**
+   * Your app's own public address (e.g. "https://app.example.com"), for an app
+   * behind a reverse proxy: qAuth is told it as the page a change is for, so it
+   * offers only second steps that work there. It must be your fixed public
+   * address: never build it from the request (Host, Origin, X-Forwarded-*).
+   * Default: the request's Origin header.
+   */
+  pageOrigin?: string;
   fetch?: typeof fetch;
 }
 
@@ -99,6 +107,7 @@ export function createForwarder(deps: ForwardDeps, o: ForwardOptions): (req: Req
   const maxResponse = o.maxResponseBytes ?? 10 * 1_048_576;
   const timeout = o.timeoutMs ?? 30_000;
   const orgHeader = o.orgHeader?.toLowerCase();
+  const fixedPage = checkedPageOrigin(o.pageOrigin);
   const csrf = deps.csrfHeader;
   const types = o.responseTypes ?? TYPES;
   const passIn = new Set([...SAFE_IN, ...(o.forwardHeaders ?? []).map((h) => h.toLowerCase())]);
@@ -183,7 +192,7 @@ export function createForwarder(deps: ForwardDeps, o: ForwardOptions): (req: Req
       if (!headers.has("accept")) headers.set("accept", "application/json");
       // which page a change is for (qAuth offers only second steps that work there); never the caller's own word for it
       headers.delete("x-qauth-page-origin");
-      const page = method === "GET" ? null : req.headers.get("origin");
+      const page = method === "GET" ? null : (fixedPage ?? req.headers.get("origin"));
       if (page) headers.set("x-qauth-page-origin", page);
       if (org !== undefined && orgHeader) headers.set(orgHeader, org);
       if (o.browser) {
