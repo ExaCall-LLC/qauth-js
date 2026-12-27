@@ -1,6 +1,10 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Collapsible, Combobox, Dialog, EmptyState, FormField, RadioGroup, SegmentedControl, Table, Textarea, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useReturnFocus } from "./focus.js";
+import { useOnce } from "./once.js";
+import { useColumns } from "./columns.js";
 import { Section, useLoad } from "./shared.js";
 import { ScreenError } from "./transport.js";
 import type { MessageKey } from "./i18n.js";
@@ -106,11 +110,11 @@ function useWords(type: string): (e: unknown, role?: string) => string {
 /** A confirm dialog that runs an action and shows its error inside the dialog. */
 function Ask({ trigger, title, body, confirmLabel, onConfirm, words, onForbidden }: { trigger: ReactNode; title: string; body: string; confirmLabel: string; onConfirm: () => Promise<unknown>; words: (e: unknown) => string; onForbidden: () => void }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  useReturnFocus(open); // a row taken away with its dialog: the focus goes to what held it
+  const { busy, once } = useOnce();
   const [err, setErr] = useState<string | null>(null);
   const forbidden = useRef(false);
   const go = async () => {
-    setBusy(true);
     setErr(null);
     try {
       await onConfirm();
@@ -118,8 +122,6 @@ function Ask({ trigger, title, body, confirmLabel, onConfirm, words, onForbidden
     } catch (e) {
       forbidden.current = e instanceof ScreenError && isForbidden(e.status, e.code);
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -133,7 +135,7 @@ function Ask({ trigger, title, body, confirmLabel, onConfirm, words, onForbidden
       trigger={<Button size="sm" variant="ghost">{trigger}</Button>}
       title={title}
       description={body}
-      footer={<Button variant="primary" onClick={() => void go()} disabled={busy}>{confirmLabel}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(go)} disabled={busy}>{confirmLabel}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
     </Dialog>
@@ -200,11 +202,10 @@ function ChangeConditions({ row, who, renew, within, give, words, onForbidden }:
   const { t } = useScreens();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(row.conditions, zone(), renew));
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [err, setErr] = useState<string | null>(null);
   const forbidden = useRef(false);
   const go = async () => {
-    setBusy(true);
     setErr(null);
     try {
       // unchanged: conditions left out (qAuth keeps them; nothing is re-stamped); every condition removed: null takes them away
@@ -215,8 +216,6 @@ function ChangeConditions({ row, who, renew, within, give, words, onForbidden }:
     } catch (e) {
       forbidden.current = e instanceof ScreenError && isForbidden(e.status, e.code);
       setErr(words(e, row.role));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -231,7 +230,7 @@ function ChangeConditions({ row, who, renew, within, give, words, onForbidden }:
       trigger={<Button size="sm" variant="ghost">{t(renew ? "rec.renew" : "rec.edit")}</Button>}
       title={t(renew ? "rec.renew.title" : "rec.edit.title", { role: row.role, who })}
       description={t(renew ? "rec.renew.hint" : "rec.edit.hint")}
-      footer={<Button variant="primary" onClick={() => void go()} disabled={busy || draftProblem(draft) !== "" || limitProblems(draft, within).length > 0}>{t(renew ? "rec.renew.go" : "rec.edit.go")}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(go)} disabled={busy || draftProblem(draft) !== "" || limitProblems(draft, within).length > 0}>{t(renew ? "rec.renew.go" : "rec.edit.go")}</Button>}
     >
       <div style={stack}>
         {err ? <Alert tone="danger">{err}</Alert> : null}
@@ -251,7 +250,7 @@ function GiveAccess({ orgId, app, type, name, roles: given, giving, rows, give, 
   const [subjectId, setSubjectId] = useState("");
   const [role, setRole] = useState("");
   const [draft, setDraft] = useState<Draft>(() => emptyDraft(zone()));
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [err, setErr] = useState<string | null>(null);
   const forbidden = useRef(false);
   // people, keys and the app's roles are read only once the dialog is open, and never to name the rows of the list
@@ -273,18 +272,17 @@ function GiveAccess({ orgId, app, type, name, roles: given, giving, rows, give, 
     setDraft(draftWithin(choices.find((c) => c.role === r)?.within, zone())); // the giver's own limits, to be narrowed
   };
   const reset = () => (setKind("user"), setSubjectId(""), setRole(""), setDraft(emptyDraft(zone())), setErr(null), (forbidden.current = false));
+  const opening = useRef(0); // a late answer leaves a dialog opened since alone
   const go = async () => {
-    setBusy(true);
+    const mine = opening.current;
     setErr(null);
     try {
       await give({ type: kind, id: subjectId.trim() }, role.trim(), draftToConditions(draft));
-      setOpen(false);
-      reset();
+      if (opening.current === mine) setOpen(false), reset();
     } catch (e) {
+      if (opening.current !== mine) return;
       forbidden.current = e instanceof ScreenError && isForbidden(e.status, e.code);
       setErr(words(e, role));
-    } finally {
-      setBusy(false);
     }
   };
   const idFallback = !!list.error; // the people or keys can't be listed: the id is typed
@@ -295,13 +293,14 @@ function GiveAccess({ orgId, app, type, name, roles: given, giving, rows, give, 
       onOpenChange={(o) => {
         const denied = !o && forbidden.current;
         setOpen(o);
-        if (!o) reset();
+        if (o) opening.current++;
+        else reset();
         if (denied) onForbidden();
       }}
       trigger={<Button variant="primary">{t("rec.give")}</Button>}
       title={t("rec.give.title", { name })}
       description={t("rec.give.hint", { type })}
-      footer={<Button variant="primary" onClick={() => void go()} disabled={!canGive({ subjectId, role, draft, busy, within })}>{role ? t("rec.give.go", { role }) : t("rec.give.goNone")}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(go)} disabled={!canGive({ subjectId, role, draft, busy, within })}>{role ? t("rec.give.go", { role }) : t("rec.give.goNone")}</Button>}
     >
       <div style={stack}>
         {err ? <Alert tone="danger">{err}</Alert> : null}
@@ -344,7 +343,11 @@ function GiveAccess({ orgId, app, type, name, roles: given, giving, rows, give, 
  * organization's people); otherwise ids and roles. qAuth decides who may give or
  * take what: a refusal is shown in plain words. Right-to-left in Arabic.
  */
-export function RecordAccess({ orgId, record, app, labels, roles, readOnly = false }: RecordAccessProps) {
+export function RecordAccess(props: Parameters<typeof RecordAccessScreen>[0]) {
+  return <RecordAccessScreen key={scopeOf(props.orgId, props.record, props.app)} {...props} />;
+}
+
+function RecordAccessScreen({ orgId, record, app, labels, roles, readOnly = false }: RecordAccessProps) {
   const { t, api, locale } = useScreens();
   const ref = parseRef(record);
   const type = ref?.type ?? record;
@@ -365,15 +368,15 @@ export function RecordAccess({ orgId, record, app, labels, roles, readOnly = fal
   // conditions: an object sets them, null removes them (Edit conditions with none left), left out: a new role without any
   const give = async (subject: { type: string; id: string }, role: string, conditions?: RecordConditions | null) => {
     await api.send("PUT", access, { subject, role, ...(conditions !== undefined ? { conditions } : {}) });
-    list.reload(); // what was stored may differ from what was sent
+    await list.reload(); // what was stored may differ from what was sent
   };
   const take = async (r: AccessRow) => {
     await api.send("DELETE", recordPath(orgId, record, app, "/access", { subjectType: r.subject.type, subjectId: r.subject.id, role: r.role }));
-    list.reload();
+    await list.reload();
   };
   const who = (r: AccessRow) => r.subject.name || r.subject.id;
 
-  const cols: UiColumn<AccessRow>[] = [
+  const cols = useColumns<AccessRow>([
     {
       field: "subject",
       header: t("rec.col.who"),
@@ -437,7 +440,7 @@ export function RecordAccess({ orgId, record, app, labels, roles, readOnly = fal
         );
       },
     },
-  ];
+  ], scopeOf(orgId, record, app));
 
   return (
     <Section title={t("rec.title", { type, name })} hint={parent ? t("rec.inParent", { what: what(parent) }) : undefined}>

@@ -1,10 +1,11 @@
 import { useReturnFocus } from "./focus.js";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { ScreenError } from "./transport.js";
 import { answerPasskey } from "./webauthn.js";
 import type { MessageKey } from "./i18n.js";
+import { useOnce } from "./once.js";
 
 /** The ways qAuth offers, in the order it sends them. Others (a newer qAuth's) are left out. */
 const LABELS: Record<string, MessageKey> = {
@@ -56,6 +57,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   const current = useRef<object | null>(null);
   useEffect(() => () => void (current.current = null), []);
   useReturnFocus(!!open);
+  const { once } = useOnce(); // tied to the dialog's opening: one left running does not hold back the next
 
   const through = useCallback(<T,>(run: () => Promise<T>): Promise<T | undefined> => {
     return run().catch((e) => {
@@ -93,7 +95,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   };
   const refusal = (e: unknown) => (e instanceof ScreenError && REFUSALS[e.code] ? t(REFUSALS[e.code]!) : null);
   // asks qAuth to start the way: a code is sent, or (passkey) the browser is asked at once
-  const start = async () => {
+  const start = () => once(async () => {
     setErr(null), setBusy(true), setStuck(false);
     const mine = current.current;
     const closed = () => current.current !== mine;
@@ -108,31 +110,31 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
         if (!closed()) passed();
       } else setStep(s), setCode("");
     } catch (e) {
+      if (closed()) return; // a later opening of the dialog is not told about this one
       setErr(refusal(e) ?? (e instanceof ScreenError && way !== "passkey" ? e.message : t("step.passkeyFailed")));
       if (way === "passkey" && open?.ways.length === 1) setStuck(true);
     } finally {
-      setBusy(false);
+      if (!closed()) setBusy(false);
     }
-  };
-  const verify = async (ev: FormEvent) => {
-    ev.preventDefault();
-    if (!code.trim() || busy) return;
+  }, current.current);
+  const verify = () => once(async () => {
     setErr(null), setBusy(true);
     const mine = current.current;
     try {
       await api.send("POST", "/v1/me/step/verify", { way, ...(step?.step ? { step: step.step } : {}), code: code.trim() });
       if (current.current === mine) passed();
     } catch (e) {
+      if (current.current !== mine) return;
       const said = refusal(e) ?? (e as Error).message;
       // a texted or spoken code is checked once, right or wrong: ask for a new one
-      const once = way === "sms" || way === "call";
-      setErr(once && e instanceof ScreenError && e.code === "STEP_CODE_WRONG" ? t("step.err.wrongNew") : said);
+      const spent = way === "sms" || way === "call";
+      setErr(spent && e instanceof ScreenError && e.code === "STEP_CODE_WRONG" ? t("step.err.wrongNew") : said);
       setCode("");
-      if (once) setStep(null);
+      if (spent) setStep(null);
     } finally {
-      setBusy(false);
+      if (current.current === mine) setBusy(false);
     }
-  };
+  }, current.current);
 
   const typed = TYPED.includes(way) || (!!step && way !== "passkey");
   const others = open?.ways.filter((w) => w !== way) ?? [];
@@ -144,7 +146,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
           <p style={{ margin: 0 }}>{t(open.ways.includes("email") ? "step.whyEmail" : open.ways.length ? "step.why" : "step.stuck")}</p>
           {stuck ? <Alert tone="info">{t("step.stuck")}</Alert> : null}
           {typed ? (
-            <form onSubmit={(e) => void verify(e)} style={{ display: "grid", gap: 12 }}>
+            <form onSubmit={(e) => { e.preventDefault(); if (code.trim()) void verify(); }} style={{ display: "grid", gap: 12 }}>
               <FormField label={way === "recovery" ? t("step.recovery") : step?.sentTo ? t("confirm.emailCode", { email: step.sentTo }) : t("confirm.fromApp")}>
                 <TextInput key={way} autoFocus value={code} onChange={(e) => setCode(e.target.value)} dir="ltr"
                   inputMode={way === "recovery" ? "text" : "numeric"} autoComplete={way === "recovery" ? "off" : "one-time-code"} />

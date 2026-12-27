@@ -3,12 +3,15 @@ import { Copyable } from "./Copy.js";
 import { useRef, useState } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, MultiSelect, SegmentedControl, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useColumns } from "./columns.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
 import { ResetSecondSteps } from "./SecondSteps.js";
 import { OrgHandover } from "./OrgHandover.js";
 import type { MessageKey } from "./i18n.js";
 import { BuiltInRoleCell, CloneRoleButton, OrgUndoLinks, OwnerRules, OwnerWaitingBanner, RemoveMemberButton, useMyId, useOrgModel, useSay } from "./OrgModel.js";
 import { isSelfDemotion, isWaiting, roleChangeBlock, type BuiltIn } from "./modelRules.js";
+import { useOnce } from "./once.js";
 
 type Role = "admin" | "manager" | "member";
 interface MemberRole {
@@ -96,19 +99,22 @@ function RolePicker({ roles, value, onChange }: { roles: GivableRole[]; value: s
   );
 }
 
-function EditRoles({ base, member, roles, onDone }: { base: string; member: Member; roles: GivableRole[]; onDone: (ok: string) => void }) {
+function EditRoles({ base, member, roles, onDone }: { base: string; member: Member; roles: GivableRole[]; onDone: (ok: string) => unknown }) {
   const { t, api } = useScreens();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
+  const opening = useRef(0); // a late answer leaves a dialog opened since alone
   const save = async () => {
+    const mine = opening.current;
     setErr(null);
     try {
       await api.send("PUT", `${base}/members/${encodeURIComponent(member.id)}/roles`, { roleIds: picked });
-      setOpen(false);
-      onDone(t("roles.saved"));
+      await onDone(t("roles.saved"));
+      if (opening.current === mine) setOpen(false);
     } catch (e) {
-      setErr((e as Error).message);
+      if (opening.current === mine) setErr((e as Error).message);
     }
   };
   return (
@@ -116,11 +122,11 @@ function EditRoles({ base, member, roles, onDone }: { base: string; member: Memb
       open={open}
       onOpenChange={(v) => {
         setOpen(v);
-        if (v) setPicked((member.roles ?? []).map((r) => r.id)), setErr(null);
+        if (v) opening.current++, setPicked((member.roles ?? []).map((r) => r.id)), setErr(null);
       }}
       trigger={<Button size="sm" variant="ghost" style={{ whiteSpace: "nowrap" }}>{t("roles.edit")}</Button>}
       title={t("roles.editTitle", { name: member.name || member.login })}
-      footer={<Button variant="primary" onClick={save}>{t("common.save")}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(save)} disabled={busy}>{t("common.save")}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
       <RolePicker roles={roles} value={picked} onChange={setPicked} />
@@ -138,7 +144,11 @@ function EditRoles({ base, member, roles, onDone }: { base: string; member: Memb
  * them from the organization is a separate, labelled action for the organization's admins.
  * Without an app it is exactly the whole-organization screen.
  */
-export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) {
+export function OrgMembers(props: Parameters<typeof OrgMembersScreen>[0]) {
+  return <OrgMembersScreen key={scopeOf(props.orgId, props.appId)} {...props} />;
+}
+
+function OrgMembersScreen({ orgId, appId }: { orgId: string; appId?: string }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
   const q = appId ? `?app=${encodeURIComponent(appId)}` : "";
@@ -163,13 +173,15 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
   const [waiting, setWaiting] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const callerRole: BuiltIn | "" = model.role;
+  const invite = useOnce(); // an invitation's resend and withdraw
+  const member = useOnce(); // a person's role, access and membership
   const act = async (fn: () => Promise<unknown>, ok?: string) => {
     setMsg(null);
     setWaiting(null);
     try {
       await fn();
       if (ok) setMsg({ tone: "success", text: ok });
-      members.reload(), invites.reload();
+      await Promise.all([members.reload(), invites.reload()]);
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -181,8 +193,8 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
   useReturnFocus(!!selfAsk);
   // after any Owner or built-in role change the person's own role may have changed: read it again
   const afterOwnerChange = () => {
-    members.reload(), invites.reload(), model.reload();
     setVersion((v) => v + 1);
+    return Promise.all([members.reload(), invites.reload(), model.reload()]);
   };
   const setBuiltIn = async (m: Member, role: BuiltIn) => {
     setMsg(null);
@@ -196,7 +208,7 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
     } catch (e) {
       setMsg({ tone: "danger", text: words(e) });
     }
-    afterOwnerChange();
+    await afterOwnerChange();
   };
   const everyone = members.data ?? [];
   // in an app: its people and roles; removing from the organization stays the organization's admins' (the server decides; the screen doesn't offer it to the rest when it knows)
@@ -222,10 +234,10 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
     ? [{
         field: "builtInRole",
         header: t("om.people.colRole"),
-        render: (r) => <BuiltInRoleCell person={r} blocked={roleChangeBlock(everyone, callerRole, r.id)} canSet={callerRole === "owner"} busy={false} onSet={(role) => (isSelfDemotion(myId, r.id, r.builtInRole, role) ? setSelfAsk({ m: r, role }) : void setBuiltIn(r, role))} />,
+        render: (r) => <BuiltInRoleCell person={r} blocked={roleChangeBlock(everyone, callerRole, r.id)} canSet={callerRole === "owner"} busy={member.busy} onSet={(role) => (isSelfDemotion(myId, r.id, r.builtInRole, role) ? setSelfAsk({ m: r, role }) : void member.once(() => setBuiltIn(r, role)))} />,
       }]
     : [];
-  const cols: UiColumn<Member>[] = [
+  const cols = useColumns<Member>([
     { field: "login", header: t("common.email") },
     { field: "name", header: t("common.name"), render: (r) => r.name || "—" },
     {
@@ -249,34 +261,34 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
         <div style={{ display: "flex", gap: 4 }}>
           {inApp && r.canUse === false ? (
             // someone in the organization who can't use this app yet: let them in, or leave it
-            app?.canGiveAccess ? <Button size="sm" variant="primary" onClick={() => giveAccess(r)}>{t("app.giveAccess")}</Button> : null
+            app?.canGiveAccess ? <Button size="sm" variant="primary" disabled={member.busy} onClick={() => void member.once(() => giveAccess(r))}>{t("app.giveAccess")}</Button> : null
           ) : (
             <>
               <EditRoles base={base} member={r} roles={roles} onDone={(ok) => act(async () => undefined, ok)} />
               <ResetPassword base={base} member={r} onDone={(ok) => act(async () => undefined, ok)} />
               <ResetSecondSteps compact path={`${base}/members/${encodeURIComponent(r.id)}/second-steps`} name={r.name || r.login} onDone={(ok) => act(async () => undefined, ok)} />
               {inApp && (app?.limited || appRolesOf(r).length) ? (
-                <Button size="sm" variant="ghost" onClick={() => setLeaving(r)}>{t("app.removeFromApp", { app: appName })}</Button>
+                <Button size="sm" variant="ghost" disabled={member.busy} onClick={() => setLeaving(r)}>{t("app.removeFromApp", { app: appName })}</Button>
               ) : null}
             </>
           )}
           {!inApp || mayRemoveFromOrg ? (
             model.on ? (
               <RemoveMemberButton orgId={orgId} person={r} people={everyone} callerRole={callerRole} label={inApp ? t("app.removeFromOrg") : undefined}
-                onDone={(x) => { setMsg(x.msg ?? null); setWaiting(x.waiting ?? null); afterOwnerChange(); }} />
+                onDone={(x) => { setMsg(x.msg ?? null); setWaiting(x.waiting ?? null); return afterOwnerChange(); }} />
             ) : (
-              <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`))}>{inApp ? t("app.removeFromOrg") : t("members.remove")}</Button>
+              <Button size="sm" variant="ghost" disabled={member.busy} onClick={() => void member.once(() => act(() => api.send("DELETE", `${base}/members/${encodeURIComponent(r.id)}`)))}>{inApp ? t("app.removeFromOrg") : t("members.remove")}</Button>
             )
           ) : null}
         </div>
       ),
     },
-  ];
+  ], scopeOf(orgId, appId));
   const shown = inApp ? everyone.filter((m) => (tab === "with" ? m.canUse !== false : m.canUse === false)) : everyone;
   const pending = (invites.data ?? []).filter((i) => i.status !== "accepted");
   const state = (i: Invitation) =>
     i.status === "pending" ? (i.expired ? t("invites.expired") : t("invites.waiting")) : i.status === "locked" ? t("invites.locked") : t("invites.revoked");
-  const icols: UiColumn<Invitation>[] = [
+  const icols = useColumns<Invitation>([
     { field: "email", header: t("common.email") },
     {
       field: "role",
@@ -290,12 +302,12 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
       render: (i) =>
         i.status === "revoked" ? null : (
           <div style={{ display: "flex", gap: 4 }}>
-            <Button size="sm" variant="ghost" onClick={() => act(() => api.send("POST", `${base}/invitations/${encodeURIComponent(i.id)}/resend`, {}))}>{t("invites.resend")}</Button>
-            {i.status === "pending" ? <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/invitations/${encodeURIComponent(i.id)}`))}>{t("invites.withdraw")}</Button> : null}
+            <Button size="sm" variant="ghost" disabled={invite.busy} onClick={() => void invite.once(() => act(() => api.send("POST", `${base}/invitations/${encodeURIComponent(i.id)}/resend`, {})))}>{t("invites.resend")}</Button>
+            {i.status === "pending" ? <Button size="sm" variant="ghost" disabled={invite.busy} onClick={() => void invite.once(() => act(() => api.send("DELETE", `${base}/invitations/${encodeURIComponent(i.id)}`)))}>{t("invites.withdraw")}</Button> : null}
           </div>
         ),
     },
-  ];
+  ], scopeOf(orgId, appId));
   return (
     <div style={{ display: "grid", gap: 16 }}>
       {model.on && callerRole === "owner" ? <OwnerWaitingBanner orgId={orgId} version={version} onChange={afterOwnerChange} /> : null}
@@ -321,9 +333,9 @@ export function OrgMembers({ orgId, appId }: { orgId: string; appId?: string }) 
       ) : null}
       <ConfirmDialog open={!!leaving} onOpenChange={(o) => !o && setLeaving(null)} title={t("app.removeTitle", { name: leaving ? leaving.name || leaving.login : "", app: appName })}
         description={t("app.removeBody", { name: leaving ? leaving.name || leaving.login : "", app: appName, org: orgName })}
-        confirmLabel={t("app.removeConfirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = leaving; setLeaving(null); if (x) void removeFromApp(x); }} />
+        confirmLabel={t("app.removeConfirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = leaving; setLeaving(null); if (x) void member.once(() => removeFromApp(x)); }} />
       <ConfirmDialog open={!!selfAsk} onOpenChange={(o) => !o && setSelfAsk(null)} title={t("om.self.title")} description={t("om.self.body", { role: selfAsk ? t(`om.role.${selfAsk.role}` as MessageKey) : "" })}
-        confirmLabel={t("om.self.confirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = selfRef.current; selfRef.current = null; setSelfAsk(null); if (x) void setBuiltIn(x.m, x.role); }} />
+        confirmLabel={t("om.self.confirm")} cancelLabel={t("common.cancel")} tone="danger" onConfirm={() => { const x = selfRef.current; selfRef.current = null; setSelfAsk(null); if (x) void member.once(() => setBuiltIn(x.m, x.role)); }} />
       {model.on && callerRole === "owner" ? <OwnerRules /> : null}
       {model.on && callerRole === "owner" ? <OrgUndoLinks orgId={orgId} version={version} /> : null}
     </div>
@@ -343,19 +355,22 @@ function Invite({ base, roles, appName, orgName, onDone }: { base: string; roles
   const [email, setEmail] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
+  const opening = useRef(0); // a late answer leaves a dialog opened since alone
   const send = async () => {
+    const mine = opening.current;
     setErr(null);
     try {
       const out = await api.send<InviteAnswer>("POST", `${base}/invitations`, { email, roleIds: picked });
-      setOpen(false), setEmail(""), setPicked([]);
+      if (opening.current === mine) setOpen(false), setEmail(""), setPicked([]);
       onDone(email, out);
     } catch (e) {
-      setErr((e as Error).message);
+      if (opening.current === mine) setErr((e as Error).message);
     }
   };
   return (
-    <Dialog open={open} onOpenChange={setOpen} trigger={<Button variant="primary">{t("members.add")}</Button>} title={t("members.add")}
-      footer={<Button variant="primary" onClick={send} disabled={!email.trim()}>{t("common.continue")}</Button>}>
+    <Dialog open={open} onOpenChange={(v) => { if (v) opening.current++; setOpen(v); }} trigger={<Button variant="primary">{t("members.add")}</Button>} title={t("members.add")}
+      footer={<Button variant="primary" onClick={() => void once(send)} disabled={busy || !email.trim()}>{t("common.continue")}</Button>}>
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {appName ? <p style={{ margin: 0, fontSize: 13, opacity: 0.8 }}>{t("app.inviteHint", { app: appName, org: orgName })}</p> : null}
       <FormField label={t("common.email")} required><TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></FormField>
@@ -370,6 +385,7 @@ function ResetPassword({ base, member, onDone }: { base: string; member: Member;
   const [password, setPassword] = useState("");
   const [changeRequired, setChangeRequired] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
   const save = async () => {
     setErr(null);
     try {
@@ -389,7 +405,7 @@ function ResetPassword({ base, member, onDone }: { base: string; member: Member;
       }}
       trigger={<Button size="sm" variant="ghost">{t("members.resetPassword")}</Button>}
       title={t("members.resetTitle", { email: member.login })}
-      footer={<Button variant="primary" onClick={save} disabled={!password}>{t("common.save")}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(save)} disabled={busy || !password}>{t("common.save")}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
       <FormField label={t("members.newPassword")} required>
@@ -428,7 +444,11 @@ interface PersonRoles {
 }
 
 /** One app's roles in the organization: the app's own, the org's own, and who holds which. */
-export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
+export function OrgRoles(props: Parameters<typeof OrgRolesScreen>[0]) {
+  return <OrgRolesScreen key={scopeOf(props.orgId, props.appId)} {...props} />;
+}
+
+function OrgRolesScreen({ orgId, appId }: { orgId: string; appId: string }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
   const roles = useLoad<AppRole[]>(`${base}/apps/${encodeURIComponent(appId)}/roles`);
@@ -439,18 +459,19 @@ export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
   // the new organization model (EXA-858): Owners and Admins may clone a role; off, this screen is as it was
   const model = useOrgModel(orgId);
   const mayClone = model.on && (model.role === "owner" || model.role === "admin");
+  const removing = useOnce();
   const permName = (id: string) => perms.data?.find((p) => p.id === id)?.name ?? id;
   const orgPermName = (key: string) => orgPerms.data?.find((p) => p.key === key)?.name ?? key;
   const act = async (fn: () => Promise<unknown>) => {
     setMsg(null);
     try {
       await fn();
-      roles.reload(), people.reload();
+      await Promise.all([roles.reload(), people.reload()]);
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
-  const rcols: UiColumn<AppRole>[] = [
+  const rcols = useColumns<AppRole>([
     { field: "name", header: t("common.name"), render: (r) => <>{r.name} {r.orgId ? null : <Badge tone="neutral">{t("roles.builtin")}</Badge>}</> },
     {
       field: "permissions",
@@ -468,13 +489,13 @@ export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
       render: (r) => (
         <div style={{ display: "flex", gap: 4 }}>
           {mayClone ? <CloneRoleButton orgId={orgId} role={r} perms={perms.data ?? []} onDone={(m) => { setMsg(m); roles.reload(), people.reload(); }} /> : null}
-          {r.orgId ? <Button size="sm" variant="ghost" onClick={() => act(() => api.send("DELETE", `${base}/roles/${encodeURIComponent(r.id)}`))}>{t("common.remove")}</Button> : null}
+          {r.orgId ? <Button size="sm" variant="ghost" disabled={removing.busy} onClick={() => void removing.once(() => act(() => api.send("DELETE", `${base}/roles/${encodeURIComponent(r.id)}`)))}>{t("common.remove")}</Button> : null}
         </div>
       ),
     },
-  ];
+  ], scopeOf(orgId, appId));
   const roleOpts = (roles.data ?? []).map((r) => ({ value: r.id, label: r.name }));
-  const pcols: UiColumn<PersonRoles>[] = [
+  const pcols = useColumns<PersonRoles>([
     { field: "login", header: t("common.email") },
     {
       field: "roleIds",
@@ -482,7 +503,7 @@ export function OrgRoles({ orgId, appId }: { orgId: string; appId: string }) {
       render: (p) => <MultiSelect value={p.roleIds} options={roleOpts} aria-label={t("roles.title")}
         onValueChange={(v) => act(() => api.send("PUT", `${base}/app-roles`, { appId, userId: p.userId, roleIds: v }))} />,
     },
-  ];
+  ], scopeOf(orgId, appId));
   return (
     <div style={{ display: "grid", gap: 16 }}>
       <Section title={t("roles.title")}>
@@ -547,6 +568,7 @@ function NewRole({ base, appId, perms, orgPerms, onDone }: { base: string; appId
   const [picked, setPicked] = useState<string[]>([]);
   const [pickedOrg, setPickedOrg] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
   const save = async () => {
     setErr(null);
     try {
@@ -559,7 +581,7 @@ function NewRole({ base, appId, perms, orgPerms, onDone }: { base: string; appId
   };
   return (
     <Dialog open={open} onOpenChange={setOpen} trigger={<Button variant="primary">{t("roles.new")}</Button>} title={t("roles.new")}
-      footer={<Button variant="primary" onClick={save} disabled={!name.trim() || (!picked.length && !pickedOrg.length)}>{t("common.save")}</Button>}>
+      footer={<Button variant="primary" onClick={() => void once(save)} disabled={busy || !name.trim() || (!picked.length && !pickedOrg.length)}>{t("common.save")}</Button>}>
       {err ? <Alert tone="danger">{err}</Alert> : null}
       <FormField label={t("common.name")} required><TextInput value={name} onChange={(e) => setName(e.target.value)} /></FormField>
       <div style={{ display: "grid", gap: 12 }}>
@@ -587,7 +609,11 @@ interface SSOState {
 }
 
 /** The organization's company sign-in (admins). */
-export function OrgCompanySignIn({ orgId }: { orgId: string }) {
+export function OrgCompanySignIn(props: Parameters<typeof OrgCompanySignInScreen>[0]) {
+  return <OrgCompanySignInScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgCompanySignInScreen({ orgId }: { orgId: string }) {
   const { t, api } = useScreens();
   const path = `/v1/orgs/${encodeURIComponent(orgId)}/sso`;
   const st = useLoad<SSOState>(path);
@@ -597,11 +623,12 @@ export function OrgCompanySignIn({ orgId }: { orgId: string }) {
   const set = (k: keyof typeof f, v: string | boolean) => setForm({ ...f, [k]: v });
   const otherApps = st.data?.otherDirectoryApps ?? [];
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const save = async () => {
     try {
       await api.send("PUT", path, f);
       setMsg({ tone: "success", text: t("sso.saved") }), setForm(null);
-      st.reload();
+      await st.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -610,7 +637,7 @@ export function OrgCompanySignIn({ orgId }: { orgId: string }) {
     try {
       await api.send("DELETE", path);
       setMsg({ tone: "success", text: t("sso.removed") }), setForm(null);
-      st.reload();
+      await st.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -638,8 +665,8 @@ export function OrgCompanySignIn({ orgId }: { orgId: string }) {
         <SegmentedControl value={f.mode} onValueChange={(v) => set("mode", v)} options={[{ value: "optional", label: t("sso.optional") }, { value: "required", label: t("sso.required") }]} />
       </FormField>
       <div style={{ display: "flex", gap: 8 }}>
-        <Button variant="primary" onClick={save}>{t("common.save")}</Button>
-        {st.data?.connected ? <Button variant="ghost" onClick={remove}>{t("common.remove")}</Button> : null}
+        <Button variant="primary" onClick={() => void once(save)} disabled={busy}>{t("common.save")}</Button>
+        {st.data?.connected ? <Button variant="ghost" onClick={() => void once(remove)} disabled={busy}>{t("common.remove")}</Button> : null}
       </div>
     </Section>
   );
@@ -658,7 +685,11 @@ interface CreatedSubOrg {
 }
 
 /** Child organizations managed under a parent organization or service provider. */
-export function OrgSubOrgs({ orgId }: { orgId: string }) {
+export function OrgSubOrgs(props: Parameters<typeof OrgSubOrgsScreen>[0]) {
+  return <OrgSubOrgsScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgSubOrgsScreen({ orgId }: { orgId: string }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
   const suborgs = useLoad<SubOrg[]>(`${base}/suborgs`);
@@ -696,6 +727,7 @@ function NewSubOrg({ base, onDone }: { base: string; onDone: () => void }) {
   const [isolatedDirectory, setIsolatedDirectory] = useState(false);
   const [createdPw, setCreatedPw] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
   const create = async () => {
     setErr(null);
     setCreatedPw(null);
@@ -718,7 +750,7 @@ function NewSubOrg({ base, onDone }: { base: string; onDone: () => void }) {
       }}
       trigger={<Button variant="primary">{t("suborgs.add")}</Button>}
       title={t("suborgs.add")}
-      footer={createdPw ? <Button onClick={() => setOpen(false)}>{t("common.done")}</Button> : <Button variant="primary" onClick={create} disabled={!name.trim() || !adminEmail.trim()}>{t("common.save")}</Button>}
+      footer={createdPw ? <Button onClick={() => setOpen(false)}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void once(create)} disabled={busy || !name.trim() || !adminEmail.trim()}>{t("common.save")}</Button>}
     >
       {createdPw ? (
         <Alert tone="success">{t("suborgs.createdPassword", { password: createdPw })}</Alert>
@@ -760,7 +792,11 @@ const readLogoBase64 = (file: File) =>
   });
 
 /** White-label branding (org default or per-app DBA override) and custom sign-in domain. */
-export function OrgBranding({ orgId, appId }: { orgId: string; appId?: string }) {
+export function OrgBranding(props: Parameters<typeof OrgBrandingScreen>[0]) {
+  return <OrgBrandingScreen key={scopeOf(props.orgId, props.appId)} {...props} />;
+}
+
+function OrgBrandingScreen({ orgId, appId }: { orgId: string; appId?: string }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
   const brandPath = appId ? `${base}/branding?app=${encodeURIComponent(appId)}` : `${base}/branding`;
@@ -787,6 +823,7 @@ export function OrgBranding({ orgId, appId }: { orgId: string; appId?: string })
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setForm({ ...f, [k]: v });
   const [msg, setMsg] = useState<Msg>(null);
 
+  const { busy, once } = useOnce();
   const save = async () => {
     setMsg(null);
     try {
@@ -800,7 +837,7 @@ export function OrgBranding({ orgId, appId }: { orgId: string; appId?: string })
         ...(f.removeLogo ? { removeLogo: true } : {}),
       });
       setMsg({ tone: "success", text: t("branding.saved") }), setForm(null);
-      st.reload();
+      await st.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -810,7 +847,7 @@ export function OrgBranding({ orgId, appId }: { orgId: string; appId?: string })
     try {
       await api.send("DELETE", brandPath);
       setMsg({ tone: "success", text: t("branding.removed") }), setForm(null);
-      st.reload();
+      await st.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -860,8 +897,8 @@ export function OrgBranding({ orgId, appId }: { orgId: string; appId?: string })
           />
         </FormField>
         <div style={{ display: "flex", gap: 8 }}>
-          <Button variant="primary" onClick={save}>{t("common.save")}</Button>
-          <Button variant="ghost" onClick={reset}>{t("branding.reset")}</Button>
+          <Button variant="primary" onClick={() => void once(save)} disabled={busy}>{t("common.save")}</Button>
+          <Button variant="ghost" onClick={() => void once(reset)} disabled={busy}>{t("branding.reset")}</Button>
         </div>
       </Section>
     </div>
@@ -876,12 +913,13 @@ function OrgDomainSection({ base }: { base: string }) {
   const currentHost = host ?? addr.data?.custom?.host ?? "";
   const target = addr.data?.cnameTarget || addr.data?.active;
 
+  const { busy, once } = useOnce();
   const saveDomain = async () => {
     setMsg(null);
     try {
       await api.send("PUT", `${base}/domain`, { hostname: currentHost });
       setMsg({ tone: "success", text: t("branding.domainSaved") }), setHost(null);
-      addr.reload();
+      await addr.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -891,7 +929,7 @@ function OrgDomainSection({ base }: { base: string }) {
     try {
       await api.send("DELETE", `${base}/domain`);
       setMsg({ tone: "success", text: t("branding.removed") }), setHost("");
-      addr.reload();
+      await addr.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -914,8 +952,8 @@ function OrgDomainSection({ base }: { base: string }) {
         <TextInput value={currentHost} onChange={(e) => setHost(e.target.value)} placeholder="login.partner.com" dir="ltr" />
       </FormField>
       <div style={{ display: "flex", gap: 8 }}>
-        <Button variant="primary" onClick={saveDomain} disabled={!currentHost.trim()}>{t("common.save")}</Button>
-        {addr.data?.custom ? <Button variant="ghost" onClick={removeDomain}>{t("common.remove")}</Button> : null}
+        <Button variant="primary" onClick={() => void once(saveDomain)} disabled={busy || !currentHost.trim()}>{t("common.save")}</Button>
+        {addr.data?.custom ? <Button variant="ghost" onClick={() => void once(removeDomain)} disabled={busy}>{t("common.remove")}</Button> : null}
       </div>
     </Section>
   );

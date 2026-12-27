@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Badge, Button, Checkbox, Dialog } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { useOnce } from "./once.js";
 
 /** A person's second steps, as an admin sees them (never the secrets). */
 export interface SecondStepsStatus {
@@ -43,29 +45,33 @@ export interface ResetSecondStepsProps {
  * and records it; the admin confirms it's them when their sign-in isn't
  * recent. The panel shows what the person has; `compact` is a row button.
  */
-export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSecondStepsProps) {
+export function ResetSecondSteps(props: Parameters<typeof ResetSecondStepsScreen>[0]) {
+  return <ResetSecondStepsScreen key={scopeOf(props.path)} {...props} />;
+}
+
+function ResetSecondStepsScreen({ path, name, self, compact, onDone }: ResetSecondStepsProps) {
   const { t, api } = useScreens();
   const [open, setOpen] = useState(false);
   const [passkeys, setPasskeys] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [msg, setMsg] = useState<Msg>(null);
   const status = useLoad<SecondStepsStatus>(compact && !open ? null : path);
   const s = status.data;
   const reset = async () => {
-    setOpen(false), setMsg(null), setBusy(true);
+    setOpen(false), setMsg(null);
     try {
       const out = await api.send<SecondStepsResetResult>("POST", `${path}/reset`, { passkeys });
       if (out) {
         const text = t(out.notified ? "steps.done" : "steps.doneNoEmail", { name });
-        if (onDone) onDone(text);
+        if (onDone) await onDone(text);
         else setMsg({ tone: "success", text });
-        status.reload();
+        await status.reload();
       }
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
-      status.reload();
+      await status.reload();
     } finally {
-      setBusy(false), setPasskeys(false);
+      setPasskeys(false);
     }
   };
   const danger = { color: "var(--exa-color-danger, #b42318)", borderColor: "var(--exa-color-danger, #b42318)", whiteSpace: "nowrap" as const };
@@ -86,7 +92,7 @@ export function ResetSecondSteps({ path, name, self, compact, onDone }: ResetSec
       footer={
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           <Button variant="ghost" onClick={() => setOpen(false)}>{t("common.cancel")}</Button>
-          <Button variant="danger" onClick={() => void reset()} disabled={busy}>{t("steps.reset")}</Button>
+          <Button variant="danger" onClick={() => void once(reset)} disabled={busy}>{t("steps.reset")}</Button>
         </div>
       }
     >

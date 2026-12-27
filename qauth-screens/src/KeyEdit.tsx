@@ -1,7 +1,8 @@
 import { useReturnFocus } from "./focus.js";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import type { useOnce } from "./once.js";
 import { ScreenError } from "./transport.js";
 import { errorWordsKey } from "./orgKeysRules.js";
 import { addsAccess, canEditEnd, canSaveEdit, dayOf, editBody, endChange, listDiff, removesAccess, type EditDraft, type EditableKeyLike, type EndChoice } from "./keyEditRules.js";
@@ -32,6 +33,19 @@ export interface EditTarget extends EditableKeyLike {
   prefix: string;
 }
 
+/** The list's lock: it outlives a dialog closed mid-change, so the same change is not sent from the next one. */
+type Lock = Pick<ReturnType<typeof useOnce>, "busy" | "once">;
+
+/** False once the dialog is gone: a late answer must not close the one opened since. */
+function useAlive() {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => void (alive.current = false);
+  }, []);
+  return alive;
+}
+
 const box = { borderRadius: 8, padding: "9px 12px", fontSize: 13 } as const;
 
 export function EditKeyDialog({
@@ -42,6 +56,7 @@ export function EditKeyDialog({
   allowNone = false,
   onClose,
   onDone,
+  lock: { busy, once },
 }: {
   k: EditTarget;
   /** Where the change goes (PATCH): the key's or token's own path. */
@@ -53,7 +68,8 @@ export function EditKeyDialog({
   /** Offer "Never ends" (a personal token may; a key made from an app always ends). */
   allowNone?: boolean;
   onClose: () => void;
-  onDone: () => void;
+  onDone: () => unknown;
+  lock: Lock;
 }) {
   const { t, api, locale } = useScreens();
   useReturnFocus(true); // shown only while open
@@ -64,7 +80,7 @@ export function EditKeyDialog({
   const [mode, setMode] = useState<EndChoice["mode"]>("keep");
   const [date, setDate] = useState(dayOf(k.expiresAt));
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const alive = useAlive();
   const end: EndChoice = mode === "date" ? { mode, date } : { mode };
   const draft: EditDraft = { name, permissions: perms, end };
   const body = editBody(k, draft);
@@ -79,18 +95,15 @@ export function EditKeyDialog({
   const emptied = was.length > 0 && perms.length === 0;
   const save = async () => {
     if (!body) return;
-    setBusy(true);
     setErr(null);
     try {
       const out = await api.send("PATCH", url, body);
       if (out !== undefined) {
-        onClose();
-        onDone();
+        await onDone();
+        if (alive.current) onClose();
       }
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   const endOptions = [
@@ -108,7 +121,7 @@ export function EditKeyDialog({
         footer={
           <span style={{ display: "inline-flex", gap: 8 }}>
             <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={!canSaveEdit(k, draft, busy)}>{t("kedit.save")}</Button>
+            <Button variant="primary" onClick={() => void once(save)} disabled={!canSaveEdit(k, draft, busy)}>{t("kedit.save")}</Button>
           </span>
         }
       >
@@ -158,23 +171,20 @@ export function EditKeyDialog({
 }
 
 /** The On/off question for one key or token: says what happens, and asks once. `act` makes the call. */
-export function SwitchKeyDialog({ k, disable, act, onClose, onDone }: { k: EditTarget; disable: boolean; act: () => Promise<unknown>; onClose: () => void; onDone: () => void }) {
+export function SwitchKeyDialog({ k, disable, act, onClose, onDone, lock: { busy, once } }: { k: EditTarget; disable: boolean; act: () => Promise<unknown>; onClose: () => void; onDone: () => unknown; lock: Lock }) {
   const { t } = useScreens();
   useReturnFocus(true); // shown only while open
   const words = useWords();
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const alive = useAlive();
   const go = async () => {
-    setBusy(true);
     setErr(null);
     try {
       await act();
-      onClose();
-      onDone();
+      await onDone();
+      if (alive.current) onClose();
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -186,7 +196,7 @@ export function SwitchKeyDialog({ k, disable, act, onClose, onDone }: { k: EditT
       footer={
         <span style={{ display: "inline-flex", gap: 8 }}>
           <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void go()} disabled={busy}>{t(disable ? "kedit.off" : "kedit.on")}</Button>
+          <Button variant="primary" onClick={() => void once(go)} disabled={busy}>{t(disable ? "kedit.off" : "kedit.on")}</Button>
         </span>
       }
     >

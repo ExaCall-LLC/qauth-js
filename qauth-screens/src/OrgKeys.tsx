@@ -1,11 +1,15 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useReturnFocus } from "./focus.js";
+import { useColumns } from "./columns.js";
 import { Section, useLoad } from "./shared.js";
 import { canCreate, canRevokeHere, defaultEnd, endBody, expiryChoices, itemsOf, keyState, pickSections, powerNames, tickEnabled, type KeyEnd, type KeyOptionsLike, type PickSection } from "./orgKeysRules.js";
 import { EditKeyDialog, SwitchKeyDialog, useWords } from "./KeyEdit.js";
 import { canEdit, switchAction } from "./keyEditRules.js";
 import type { MessageKey } from "./i18n.js";
+import { useOnce } from "./once.js";
 
 // Organization keys for an organization's own Owners and Admins (EXA-857):
 // the keys the organization made (list, create from the app's API permissions,
@@ -15,18 +19,16 @@ import type { MessageKey } from "./i18n.js";
 function Ask({ trigger, title, body, confirmLabel, onConfirm, variant = "ghost" }: { trigger: ReactNode; title: string; body: string; confirmLabel: string; onConfirm: () => Promise<unknown>; variant?: "primary" | "ghost" }) {
   const words = useWords();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  useReturnFocus(open); // a row taken away with its dialog: the focus goes to what held it
   const [err, setErr] = useState<string | null>(null);
+  const { busy, once } = useOnce();
   const go = async () => {
-    setBusy(true);
     setErr(null);
     try {
       await onConfirm();
       setOpen(false);
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -36,7 +38,7 @@ function Ask({ trigger, title, body, confirmLabel, onConfirm, variant = "ghost" 
       trigger={<Button size="sm" variant={variant}>{trigger}</Button>}
       title={title}
       description={body}
-      footer={<Button variant="primary" onClick={() => void go()} disabled={busy}>{confirmLabel}</Button>}
+      footer={<Button variant="primary" onClick={() => void once(go)} disabled={busy}>{confirmLabel}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
     </Dialog>
@@ -81,6 +83,9 @@ interface MintedKey {
   secret: string;
 }
 
+/** The same apps in another order are the same screen (a key just made, shown once, stays). */
+const keysScope = (orgId: string, appId?: string, appIds: string[] = []) => scopeOf(orgId, ...[...new Set([...appIds, ...(appId ? [appId] : [])])].sort());
+
 /**
  * The organization's API keys for the Owners and Admins of the organization:
  * the keys it has (each as what it allows, listed once), a new key, and revoke.
@@ -92,7 +97,11 @@ interface MintedKey {
  * an app: its own APIs only (qAuth asks no proof; your app decides when to ask a code).
  * appIds: the APIs' app ids this screen is for (appId, the one-app form, still works).
  */
-export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: string; appIds?: string[] }) {
+export function OrgApiKeys(props: Parameters<typeof OrgApiKeysScreen>[0]) {
+  return <OrgApiKeysScreen key={keysScope(props.orgId, props.appId, props.appIds)} {...props} />;
+}
+
+function OrgApiKeysScreen({ orgId, appId, appIds }: { orgId: string; appId?: string; appIds?: string[] }) {
   const { t, api, locale } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}`;
   const ids = [...new Set([...(appIds ?? []), ...(appId ? [appId] : [])])];
@@ -104,7 +113,8 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
   const [editing, setEditing] = useState<OrgKey | null>(null);
   const [switching, setSwitching] = useState<OrgKey | null>(null);
   const rows = keys.data ?? [];
-  const cols: UiColumn<OrgKey>[] = [
+  const change = useOnce(); // a key's edit and switch off or on, past the dialog that started it
+  const cols = useColumns<OrgKey>([
     {
       field: "name",
       header: t("common.name"),
@@ -150,7 +160,7 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
               confirmLabel={t("okeys.revoke")}
               onConfirm={async () => {
                 const out = await api.send("DELETE", `${base}/api-keys/${encodeURIComponent(r.id)}`);
-                if (out !== undefined) keys.reload();
+                if (out !== undefined) await keys.reload();
               }}
             />
           </span>
@@ -158,30 +168,32 @@ export function OrgApiKeys({ orgId, appId, appIds }: { orgId: string; appId?: st
           <span style={{ fontSize: 12, opacity: 0.7 }}>{t("okeys.madeElsewhere")}</span>
         ),
     },
-  ];
+  ], keysScope(orgId, appId, appIds));
   return (
     <Section title={t("okeys.title")} hint={t("okeys.hint")}>
       {keys.error ? <Alert tone="danger">{keys.error}</Alert> : null}
-      <div><NewKey base={base} ids={ids} options={opts} loadError={options.error} onDone={() => keys.reload()} /></div>
+      <div><NewKey base={base} ids={ids} options={opts} loadError={options.error} onDone={keys.reload} /></div>
       {!keys.loading && !keys.error && !rows.length ? <EmptyState title={t("okeys.none")} /> : <Table<OrgKey> data={rows} columns={cols} getRowId={(r) => r.id} loading={keys.loading} />}
       {editing ? (
         <EditKeyDialog
           k={editing}
+          lock={change}
           url={`${base}/api-keys/${encodeURIComponent(editing.id)}`}
           allowNone={opts?.neverOk === true}
           label={(id) => itemsOf(apiSections, "permission").find((p) => p.value === id)?.label ?? ""}
           picker={(value, onChange) => <PermissionList sections={apiSections} value={value} onChange={onChange} />}
           onClose={() => setEditing(null)}
-          onDone={() => keys.reload()}
+          onDone={keys.reload}
         />
       ) : null}
       {switching ? (
         <SwitchKeyDialog
           k={switching}
+          lock={change}
           disable={switchAction(switching) === "disable"}
           act={() => api.send("POST", `${base}/api-keys/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
           onClose={() => setSwitching(null)}
-          onDone={() => keys.reload()}
+          onDone={keys.reload}
         />
       ) : null}
     </Section>
@@ -235,7 +247,7 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
   const [endChoice, setEnd] = useState<KeyEnd | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const reset = () => (setName(""), setPerms([]), setPowers([]), setEnd(null), setSecret(null), setErr(null));
   const sections = pickSections(options ?? { permissions: [], powers: [] }, ids);
   const choices = options ? expiryChoices(options.maxDays, options.neverOk) : [];
@@ -243,7 +255,6 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
   const create = async () => {
     if (end === null) return;
     setErr(null);
-    setBusy(true);
     try {
       const out = await api.send<MintedKey>("POST", `${base}/api-keys`, { name: name.trim(), permissions: perms, ...(powers.length ? { powers } : {}), ...endBody(end) });
       if (out) {
@@ -252,8 +263,6 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
       }
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -264,7 +273,7 @@ function NewKey({ base, ids, options, loadError, onDone }: { base: string; ids: 
         trigger={<Button variant="primary">{t("okeys.new")}</Button>}
         title={t("okeys.new")}
         description={t("okeys.newHint")}
-        footer={secret ? <Button variant="primary" onClick={() => (setOpen(false), reset())}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void create()} disabled={!canCreate({ name, permissions: perms, powers, end, busy })}>{t("okeys.create")}</Button>}
+        footer={secret ? <Button variant="primary" onClick={() => (setOpen(false), reset())}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void once(create)} disabled={!canCreate({ name, permissions: perms, powers, end, busy })}>{t("okeys.create")}</Button>}
       >
         {secret ? (
           <div style={{ display: "grid", gap: 10 }}>

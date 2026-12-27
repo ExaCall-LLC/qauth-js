@@ -9,10 +9,13 @@
  * Every screen is hidden while the tenant's model is off.
  */
 import { useReturnFocus } from "./focus.js";
+import { useOnce } from "./once.js";
 import { Copyable } from "./Copy.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Badge, Button, Checkbox, ConfirmDialog, Dialog, EmptyState, FormField, Select, Switch, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useReload } from "./reload.js";
 import { ScreenError } from "./transport.js";
 import { Note, Section, type Msg } from "./shared.js";
 import {
@@ -37,21 +40,21 @@ export function useSay() {
 export function useGet<T>(path: string | null) {
   const { api } = useScreens();
   const [state, setState] = useState<{ data?: T; error?: unknown; loading: boolean }>({ loading: !!path });
-  const [n, setN] = useState(0);
+  const { n, reload, settled } = useReload(path);
   useEffect(() => {
-    if (!path) return;
+    if (!path) return settled(); // nothing to read: no reload waits for it
     let live = true;
     setState((s) => ({ ...s, loading: true }));
     api.get<T>(path).then(
-      (data) => live && setState({ data, loading: false }),
-      (error) => live && setState({ error, loading: false }),
+      (data) => live && (setState({ data, loading: false }), settled()),
+      (error) => live && (setState({ error, loading: false }), settled()),
     );
     return () => {
       live = false;
     };
   }, [api, path, n]);
   const status = state.error instanceof ScreenError ? state.error.status : state.error ? 0 : null;
-  return { data: state.data, error: state.error, status, loading: state.loading, reload: useCallback(() => setN((x) => x + 1), []) };
+  return { data: state.data, error: state.error, status, loading: state.loading, reload };
 }
 
 const base = (orgId: string) => `/v1/orgs/${encodeURIComponent(orgId)}`;
@@ -62,7 +65,7 @@ const base = (orgId: string) => `/v1/orgs/${encodeURIComponent(orgId)}`;
  * known, or when it can't be read, `on` is false: nothing of the new model
  * is shown on a guess.
  */
-export function useOrgModel(orgId: string): { on: boolean; role: BuiltIn | ""; loading: boolean; failed: boolean; /** qAuth's own words when it refused (a suspended organization), else empty. */ refusal: string; reload: () => void } {
+export function useOrgModel(orgId: string): { on: boolean; role: BuiltIn | ""; loading: boolean; failed: boolean; /** qAuth's own words when it refused (a suspended organization), else empty. */ refusal: string; reload: () => Promise<void> } {
   const r = useGet<OrgModelRead>(`${base(orgId)}/org-model`);
   const refusal = r.error instanceof ScreenError && r.error.code === "ORG_SUSPENDED" ? r.error.message : "";
   return { on: r.data?.newOrgModel === true, role: r.data?.newOrgModel ? roleOf(r.data.builtInRole) : "", loading: r.loading, failed: !!r.error, refusal, reload: r.reload };
@@ -124,11 +127,11 @@ function HeldList({ lines, unlisted }: { lines: ReturnType<typeof heldChanges>; 
 }
 
 /** One waiting change in words, with what can be done about it (what qAuth's own rules say the person may). */
-function WaitingItem({ w, names, keys, onChange }: { w: Waiting; names: Map<string, string>; keys: Map<string, string>; onChange: (msg: Msg) => void }) {
+function WaitingItem({ w, names, keys, onChange }: { w: Waiting; names: Map<string, string>; keys: Map<string, string>; onChange: (msg: Msg) => unknown }) {
   const { api } = useScreens();
   const { tt, words } = useSay();
   const now = useNow();
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [err, setErr] = useState<string | null>(null);
   const text = waitingText(w, (id) => names.get(id) ?? tt("om.wait.outsider"));
   const acts = waitingActions(w);
@@ -152,20 +155,17 @@ function WaitingItem({ w, names, keys, onChange }: { w: Waiting; names: Map<stri
     : tt("om.wait.appliesIn", hm);
   const run = async (what: "cancel" | "approve") => {
     setErr(null);
-    setBusy(true);
     try {
       const out = await api.send<{ status?: string; result?: string }>("POST", `${base(w.orgId ?? "")}/pending-actions/${encodeURIComponent(w.id)}/${what}`, {});
       if (w.kind === PARENT_KIND) {
         // what came of it: applied, or why not (never just gone)
         const key = what === "cancel" ? "om.par.out.cancelled" : parentOutcomeKey(out?.status, out?.result);
-        onChange({ tone: key === "om.par.out.done" || what === "cancel" ? "success" : "danger", text: tt(key, text.params) });
+        await onChange({ tone: key === "om.par.out.done" || what === "cancel" ? "success" : "danger", text: tt(key, text.params) });
       } else {
-        onChange({ tone: "success", text: tt(what === "cancel" ? "om.wait.cancelDone" : "om.wait.approveDone") });
+        await onChange({ tone: "success", text: tt(what === "cancel" ? "om.wait.cancelDone" : "om.wait.approveDone") });
       }
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -177,8 +177,8 @@ function WaitingItem({ w, names, keys, onChange }: { w: Waiting; names: Map<stri
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {acts.approve && unlisted > 0 ? <span style={{ fontSize: 13, opacity: 0.8 }}>{tt("om.wait.tooMany")}</span> : null}
       <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
-        {acts.approve ? <Button variant="primary" onClick={() => void run("approve")} disabled={busy || unlisted > 0} style={{ whiteSpace: "nowrap" }}>{tt("om.wait.approve")}</Button> : null}
-        {acts.cancel ? <Button onClick={() => void run("cancel")} disabled={busy} style={{ whiteSpace: "nowrap" }}>{tt(w.kind === PARENT_KIND ? "om.wait.reject" : "om.wait.cancel")}</Button> : null}
+        {acts.approve ? <Button variant="primary" onClick={() => void once(() => run("approve"))} disabled={busy || unlisted > 0} style={{ whiteSpace: "nowrap" }}>{tt("om.wait.approve")}</Button> : null}
+        {acts.cancel ? <Button onClick={() => void once(() => run("cancel"))} disabled={busy} style={{ whiteSpace: "nowrap" }}>{tt(w.kind === PARENT_KIND ? "om.wait.reject" : "om.wait.cancel")}</Button> : null}
       </span>
     </div>
   );
@@ -224,7 +224,11 @@ function useWaitingList(orgId: string, enabled = true) {
  * waits for a second Owner. Owners cancel or approve (never their own request when it
  * needs a second person). A waiting change is shown as waiting, never as done.
  */
-export function OrgWaitingChanges({ orgId }: { orgId: string }) {
+export function OrgWaitingChanges(props: Parameters<typeof OrgWaitingChangesScreen>[0]) {
+  return <OrgWaitingChangesScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgWaitingChangesScreen({ orgId }: { orgId: string }) {
   return <Gate orgId={orgId}>{(role) => <WaitingBody orgId={orgId} role={role} />}</Gate>;
 }
 
@@ -241,14 +245,14 @@ function WaitingBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
       {list.error && list.status !== 403 ? <Alert tone="danger">{words(list.error)}</Alert> : null}
       {!list.loading && !list.error && !list.items.length ? <EmptyState title={tt("om.wait.none")} /> : null}
       <div style={{ display: "grid", gap: 16 }}>
-        {list.items.map((w) => <WaitingItem key={w.id} w={w} names={names} keys={keys} onChange={(m) => { setMsg(m); list.reload(); }} />)}
+        {list.items.map((w) => <WaitingItem key={w.id} w={w} names={names} keys={keys} onChange={(m) => { setMsg(m); return list.reload(); }} />)}
       </div>
     </Section>
   );
 }
 
 /** The waiting Owner changes of an organization, for its People screen: one warning per change (Owners only). */
-export function OwnerWaitingBanner({ orgId, version, onChange }: { orgId: string; version: number; onChange: () => void }) {
+export function OwnerWaitingBanner({ orgId, version, onChange }: { orgId: string; version: number; onChange: () => unknown }) {
   const list = useWaitingList(orgId);
   const { reload } = list;
   const { names, keys } = useNames(orgId, list.items.length > 0);
@@ -261,7 +265,7 @@ export function OwnerWaitingBanner({ orgId, version, onChange }: { orgId: string
     <div style={{ display: "grid", gap: 8 }}>
       {mine.map((w) => (
         <Alert key={w.id} tone="warning">
-          <WaitingItem w={w} names={names} keys={keys} onChange={() => { reload(); onChange(); }} />
+          <WaitingItem w={w} names={names} keys={keys} onChange={async () => { await Promise.all([reload(), onChange()]); }} />
         </Alert>
       ))}
     </div>
@@ -291,7 +295,11 @@ interface Found {
  * see it under Waiting changes). The requests asked for this organization are listed with
  * Withdraw. Hidden for anyone who may not ask, and while the model is off.
  */
-export function OrgAskToParent({ orgId }: { orgId: string }) {
+export function OrgAskToParent(props: Parameters<typeof OrgAskToParentScreen>[0]) {
+  return <OrgAskToParentScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgAskToParentScreen({ orgId }: { orgId: string }) {
   return <Gate orgId={orgId}>{(role) => (role === "owner" || role === "admin" ? <AskBody orgId={orgId} /> : null)}</Gate>;
 }
 
@@ -304,24 +312,21 @@ function AskBody({ orgId }: { orgId: string }) {
   const found = useGet<Found>(name.length >= 2 ? `${base(orgId)}/app-parent-candidates?name=${encodeURIComponent(name)}` : null);
   const [appId, setAppId] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   if (asked.status === 403) return null; // not someone who may ask
   const matches = name.length >= 2 ? found.data?.organizations ?? [] : [];
   const hit = matches[0]; // (only the tenant is shown several: it uses the Console)
   const app = hit?.apps.some((a) => a.id === appId) ? appId : hit?.apps[0]?.id ?? "";
   const send = async (method: "POST", path: string, body: unknown, ok: string) => {
     setMsg(null);
-    setBusy(true);
     try {
       await api.send(method, `${base(orgId)}${path}`, body);
       setMsg({ tone: "success", text: ok });
-      asked.reload();
+      await asked.reload();
       return true;
     } catch (e) {
       setMsg({ tone: "danger", text: words(e) });
       return false;
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -342,7 +347,7 @@ function AskBody({ orgId }: { orgId: string }) {
             <Select value={app} onValueChange={setAppId} options={hit.apps.map((a) => ({ value: a.id, label: a.name }))} />
           </FormField>
           <Button variant="primary" disabled={busy || !app} style={{ whiteSpace: "nowrap" }}
-            onClick={() => void send("POST", "/app-parent-requests", { orgId: hit.orgId, apiId: app }, tt("om.ask.asked")).then((ok) => { if (ok) { setTyped(""); setName(""); } })}>
+            onClick={() => void once(async () => { if (await send("POST", "/app-parent-requests", { orgId: hit.orgId, apiId: app }, tt("om.ask.asked"))) { setTyped(""); setName(""); } })}>
             {tt("om.ask.button")}
           </Button>
         </div>
@@ -352,7 +357,7 @@ function AskBody({ orgId }: { orgId: string }) {
           {(asked.data ?? []).map((a) => (
             <li key={a.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
               <span style={{ overflowWrap: "anywhere" }}>{tt("om.ask.waiting", { org: a.orgName || a.orgId, app: a.appName })}</span>
-              <Button disabled={busy} onClick={() => void send("POST", `/app-parent-requests/${encodeURIComponent(a.id)}/cancel`, {}, tt("om.ask.withdrawn"))} style={{ whiteSpace: "nowrap" }}>{tt("om.ask.withdraw")}</Button>
+              <Button disabled={busy} onClick={() => void once(() => send("POST", `/app-parent-requests/${encodeURIComponent(a.id)}/cancel`, {}, tt("om.ask.withdrawn")))} style={{ whiteSpace: "nowrap" }}>{tt("om.ask.withdraw")}</Button>
             </li>
           ))}
         </ul>
@@ -375,7 +380,11 @@ interface UndoLink {
 }
 
 /** Removed Owners whose undo link still works: an Owner may end one (Owners only). */
-export function OrgUndoLinks({ orgId, version = 0 }: { orgId: string; version?: number }) {
+export function OrgUndoLinks(props: Parameters<typeof OrgUndoLinksScreen>[0]) {
+  return <OrgUndoLinksScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgUndoLinksScreen({ orgId, version = 0 }: { orgId: string; version?: number }) {
   return <Gate orgId={orgId}>{(role) => <UndoBody orgId={orgId} role={role} version={version} />}</Gate>;
 }
 
@@ -390,7 +399,7 @@ function UndoBody({ orgId, role, version }: { orgId: string; role: BuiltIn | "";
   const [msg, setMsg] = useState<Msg>(null);
   const [ask, setAsk] = useState<UndoLink | null>(null);
   useReturnFocus(!!ask);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   if (role !== "owner") return null;
   if (links.status === 403) return <Alert tone="info">{tt("om.undo.ownersOnly")}</Alert>;
   const rows = links.data ?? [];
@@ -398,17 +407,14 @@ function UndoBody({ orgId, role, version }: { orgId: string; role: BuiltIn | "";
   const fmt = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : "en");
   const revoke = async () => {
     if (!ask) return;
-    setBusy(true);
     try {
       await api.send("POST", `${base(orgId)}/members/${encodeURIComponent(ask.userId)}/owner-undo/revoke`, {});
       setMsg({ tone: "success", text: tt("om.undo.done", { name: ask.name }) });
       setAsk(null);
-      reload();
+      await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: words(e) });
       setAsk(null);
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -431,7 +437,7 @@ function UndoBody({ orgId, role, version }: { orgId: string; role: BuiltIn | "";
         </div>
       ))}
       <ConfirmDialog open={!!ask} onOpenChange={(o) => !o && setAsk(null)} title={tt("om.undo.confirmTitle", { name: ask?.name ?? "" })} description={tt("om.undo.confirmBody")}
-        confirmLabel={tt("om.undo.revoke")} cancelLabel={tt("common.cancel")} loading={busy} onConfirm={() => void revoke()} />
+        confirmLabel={tt("om.undo.revoke")} cancelLabel={tt("common.cancel")} loading={busy} onConfirm={() => void once(revoke)} />
     </Section>
   );
 }
@@ -456,7 +462,11 @@ export function OwnerRules() {
  * Who signs in to each app, in this organization: open to everyone in it, or limited to its
  * Owners and the people an Owner or Admin chooses. A person gives access only while they hold it themselves.
  */
-export function OrgAppAccess({ orgId }: { orgId: string }) {
+export function OrgAppAccess(props: Parameters<typeof OrgAppAccessScreen>[0]) {
+  return <OrgAppAccessScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgAppAccessScreen({ orgId }: { orgId: string }) {
   return <Gate orgId={orgId}>{(role) => <AccessBody orgId={orgId} role={role} />}</Gate>;
 }
 
@@ -468,7 +478,7 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
   const people = useGet<Person[]>(allowed ? `${base(orgId)}/members` : null);
   const callerId = useMyId(allowed);
   const [msg, setMsg] = useState<Msg>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [lockout, setLockoutState] = useState<AppAccess | null>(null);
   const lockRef = useRef<AppAccess | null>(null); // the dialog closes itself before it confirms: the choice is kept here
   const setLockout = (a: AppAccess | null) => { setLockoutState(a); if (a) lockRef.current = a; };
@@ -477,15 +487,12 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
   const rows = access.data ?? [];
   const change = async (path: string, body: unknown, ok: string) => {
     setMsg(null);
-    setBusy(true);
     try {
       await api.send("PUT", `${base(orgId)}${path}`, body);
       setMsg({ tone: "success", text: ok });
-      access.reload();
+      await access.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: words(e) });
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -501,7 +508,7 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
               <label style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 44, flexWrap: "wrap" }}>
                 <span style={{ flexShrink: 0, display: "inline-flex" }}>
                   <Switch checked={a.limited} disabled={busy || (a.limited && !holds)} aria-label={tt("om.access.limitApp", { app: a.name })}
-                    onCheckedChange={(v) => (v && selfLockout(a, callerId, role) ? setLockout(a) : void change(`/apps/${encodeURIComponent(a.appId)}/access`, { limited: v }, tt(v ? "om.access.limitedDone" : "om.access.openDone", { app: a.name })))} />
+                    onCheckedChange={(v) => (v && selfLockout(a, callerId, role) ? setLockout(a) : void once(() => change(`/apps/${encodeURIComponent(a.appId)}/access`, { limited: v }, tt(v ? "om.access.limitedDone" : "om.access.openDone", { app: a.name }))))} />
                 </span>
                 <span style={{ display: "grid" }}>
                   <strong>{a.name}</strong>
@@ -519,7 +526,7 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
                       <label key={p.id} style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 36 }}>
                         <span style={{ flexShrink: 0, display: "inline-flex" }}>
                           <Switch checked={can} disabled={busy || !editable} aria-label={tt("om.access.personSwitch", { name: display(p), app: a.name })}
-                            onCheckedChange={(v) => void change(`/apps/${encodeURIComponent(a.appId)}/access/people/${encodeURIComponent(p.id)}`, { allowed: v }, tt(v ? "om.access.given" : "om.access.taken", { name: display(p), app: a.name }))} />
+                            onCheckedChange={(v) => void once(() => change(`/apps/${encodeURIComponent(a.appId)}/access/people/${encodeURIComponent(p.id)}`, { allowed: v }, tt(v ? "om.access.given" : "om.access.taken", { name: display(p), app: a.name })))} />
                         </span>
                         <span style={{ display: "grid" }}>
                           <span>{display(p)}</span>
@@ -536,7 +543,7 @@ function AccessBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
       </div>
       <ConfirmDialog open={!!lockout} onOpenChange={(o) => !o && setLockout(null)} title={tt("om.access.lockoutTitle", { app: lockout?.name ?? "" })} description={tt("om.access.lockoutBody", { app: lockout?.name ?? "" })}
         confirmLabel={tt("om.access.lockoutConfirm")} cancelLabel={tt("common.cancel")} tone="danger"
-        onConfirm={() => { const a = lockRef.current; lockRef.current = null; setLockout(null); if (a) void change(`/apps/${encodeURIComponent(a.appId)}/access`, { limited: true }, tt("om.access.limitedDone", { app: a.name })); }} />
+        onConfirm={() => { const a = lockRef.current; lockRef.current = null; setLockout(null); if (a) void once(() => change(`/apps/${encodeURIComponent(a.appId)}/access`, { limited: true }, tt("om.access.limitedDone", { app: a.name }))); }} />
     </Section>
   );
 }
@@ -553,7 +560,11 @@ function LimitedText({ n }: { n: number }) {
  * An app's levels for this organization: the levels it holds, its parent in the app, "children
  * follow" (Owners), and "add the next level down" (Owners and Admins).
  */
-export function OrgLevels({ orgId }: { orgId: string }) {
+export function OrgLevels(props: Parameters<typeof OrgLevelsScreen>[0]) {
+  return <OrgLevelsScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgLevelsScreen({ orgId }: { orgId: string }) {
   return <Gate orgId={orgId}>{(role) => <LevelsBody orgId={orgId} role={role} />}</Gate>;
 }
 
@@ -563,19 +574,16 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
   const lv = useGet<{ apps?: OrgAppLevels[] }>(`${base(orgId)}/levels`);
   const om = useGet<OrgModelRead>(`${base(orgId)}/org-model`);
   const [msg, setMsg] = useState<Msg>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const apps = lv.data?.apps ?? [];
   const run = async (method: "POST" | "PUT", path: string, body: unknown, ok: string) => {
     setMsg(null);
-    setBusy(true);
     try {
       await api.send(method, `${base(orgId)}${path}`, body);
       setMsg({ tone: "success", text: ok });
-      lv.reload();
+      await lv.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: words(e) });
-    } finally {
-      setBusy(false);
     }
   };
   if (lv.status === 403) return <Alert tone="info">{tt("om.lv.ownersAdminsOnly")}</Alert>;
@@ -600,7 +608,7 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
               <label style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 44 }}>
                 <span style={{ flexShrink: 0, display: "inline-flex" }}>
                   <Switch checked={a.childrenFollow} disabled={busy || !canFollow} aria-label={tt("om.lv.follow")}
-                    onCheckedChange={(v) => void run("PUT", `/apps/${encodeURIComponent(a.appId)}/children-follow`, { on: v }, tt(v ? "om.lv.followOnDone" : "om.lv.followOffDone", { app: a.appName }))} />
+                    onCheckedChange={(v) => void once(() => run("PUT", `/apps/${encodeURIComponent(a.appId)}/children-follow`, { on: v }, tt(v ? "om.lv.followOnDone" : "om.lv.followOffDone", { app: a.appName })))} />
                 </span>
                 <span style={{ display: "grid" }}>
                   <strong>{tt("om.lv.follow")}</strong>
@@ -610,7 +618,7 @@ function LevelsBody({ orgId, role }: { orgId: string; role: BuiltIn | "" }) {
               </label>
               <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                 {next ? (
-                  <Button onClick={() => void run("POST", `/levels/${encodeURIComponent(a.appId)}/add`, {}, tt("om.lv.added", { level: next, app: a.appName }))} disabled={busy || !canAdd} style={{ whiteSpace: "nowrap" }}>
+                  <Button key={next} onClick={() => void once(() => run("POST", `/levels/${encodeURIComponent(a.appId)}/add`, {}, tt("om.lv.added", { level: next, app: a.appName })))} disabled={busy || !canAdd} style={{ whiteSpace: "nowrap" }}>
                     {tt("om.lv.addNamed", { level: next })}
                   </Button>
                 ) : (
@@ -645,33 +653,30 @@ export function BuiltInRoleCell({ person, blocked, canSet, busy, onSet }: { pers
 // ---- removing a person (an Owner's removal is confirmed, and may wait) -----------------------------
 
 /** Remove a person. The last Owner can't be removed and only an Owner removes an Owner; removing an Owner is confirmed, and past the bulk limit it waits for a second Owner. */
-export function RemoveMemberButton({ orgId, person, people, callerRole, label, onDone }: { orgId: string; person: Person; people: Person[]; callerRole: BuiltIn | ""; label?: string; onDone: (r: { msg?: Msg; waiting?: string }) => void }) {
+export function RemoveMemberButton({ orgId, person, people, callerRole, label, onDone }: { orgId: string; person: Person; people: Person[]; callerRole: BuiltIn | ""; label?: string; onDone: (r: { msg?: Msg; waiting?: string }) => unknown }) {
   const { api, t } = useScreens();
   const { tt, words } = useSay();
   const [ask, setAsk] = useState(false);
   useReturnFocus(ask);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const block = removeBlock(people, callerRole, person.id);
   const isOwner = person.builtInRole === "owner";
   const run = async () => {
-    setBusy(true);
     try {
       const out = await api.send("DELETE", `${base(orgId)}/members/${encodeURIComponent(person.id)}`);
       setAsk(false);
-      onDone(isWaiting(out) ? { waiting: tt("om.removeWaits", { name: display(person) }) } : { msg: { tone: "success", text: tt("om.removed", { name: display(person) }) } });
+      await onDone(isWaiting(out) ? { waiting: tt("om.removeWaits", { name: display(person) }) } : { msg: { tone: "success", text: tt("om.removed", { name: display(person) }) } });
     } catch (e) {
       setAsk(false);
       onDone({ msg: { tone: "danger", text: words(e) } });
-    } finally {
-      setBusy(false);
     }
   };
   const why = block === "lastOwner" ? tt("om.lastOwner") : block === "ownerOnly" ? tt("om.onlyOwnersRemoveOwner") : undefined;
   return (
     <>
-      <Button size="sm" variant="ghost" disabled={!!block || busy} title={why} onClick={() => (isOwner ? setAsk(true) : void run())}>{label ?? t("members.remove")}</Button>
+      <Button size="sm" variant="ghost" disabled={!!block || busy} title={why} onClick={() => (isOwner ? setAsk(true) : void once(run))}>{label ?? t("members.remove")}</Button>
       <ConfirmDialog open={ask} onOpenChange={setAsk} title={tt("om.removeOwnerTitle", { name: display(person) })} description={tt("om.removeOwnerBody", { name: display(person) })}
-        confirmLabel={tt("om.removeConfirm")} cancelLabel={tt("common.cancel")} tone="danger" loading={busy} onConfirm={() => void run()} />
+        confirmLabel={tt("om.removeConfirm")} cancelLabel={tt("common.cancel")} tone="danger" loading={busy} onConfirm={() => void once(run)} />
     </>
   );
 }
@@ -701,21 +706,18 @@ export function CloneRoleButton({ orgId, role, perms, onDone }: { orgId: string;
   const [name, setName] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const org = useGet<{ name?: string }>(open ? base(orgId) : null);
   const byId = new Map(perms.map((p) => [p.id, p]));
   const shown = role.permissions.map((id) => byId.get(id)).filter((p): p is PermLine => !!p);
   const create = async () => {
     setErr("");
-    setBusy(true);
     try {
       const out = await api.send<{ name?: string }>("POST", `${base(orgId)}/roles/${encodeURIComponent(role.id)}/clone`, cloneBody(name, role.permissions, picked));
       setOpen(false);
       onDone({ tone: "success", text: tt("om.clone.done", { name: out?.name ?? name.trim() }) });
     } catch (e) {
       setErr(words(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -730,7 +732,7 @@ export function CloneRoleButton({ orgId, role, perms, onDone }: { orgId: string;
       description={tt("om.clone.hint")}
       footer={<span style={{ display: "inline-flex", gap: 8 }}>
         <Button onClick={() => setOpen(false)}>{tt("om.clone.cancel")}</Button>
-        <Button variant="primary" onClick={() => void create()} disabled={busy || !name.trim()} style={{ whiteSpace: "nowrap" }}>{tt("om.clone.create")}</Button>
+        <Button variant="primary" onClick={() => void once(create)} disabled={busy || !name.trim()} style={{ whiteSpace: "nowrap" }}>{tt("om.clone.create")}</Button>
       </span>}
     >
       <div style={{ display: "grid", gap: 14 }}>

@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useColumns } from "./columns.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
 import { EditKeyDialog, SwitchKeyDialog } from "./KeyEdit.js";
 import { canEdit, switchAction } from "./keyEditRules.js";
+import { useOnce } from "./once.js";
 
 interface Token {
   id: string;
@@ -111,6 +114,7 @@ function NewToken({ orgs, onDone }: { orgs: MyOrg[]; onDone: () => void }) {
   const orgID = org || orgs[0]?.id || "";
   const choices = useLoad<Choice[]>(open && orgID ? `/v1/me/token-choices?org=${encodeURIComponent(orgID)}` : null);
   const e = expiryOf(exp, date);
+  const { busy, once } = useOnce();
   const close = () => {
     setOpen(false), setSecret(null), setName(""), setPerms([]), setErr(null), setExp("3m"), setDate("");
   };
@@ -132,7 +136,7 @@ function NewToken({ orgs, onDone }: { orgs: MyOrg[]; onDone: () => void }) {
       trigger={<Button variant="primary" disabled={!orgs.length}>{t("tokens.new")}</Button>}
       title={t("tokens.new")}
       description={t("tokens.newHint")}
-      footer={secret ? <Button variant="primary" onClick={close}>{t("common.done")}</Button> : <Button variant="primary" onClick={save} disabled={!name.trim() || !perms.length || !e.ok}>{t("tokens.create")}</Button>}
+      footer={secret ? <Button variant="primary" onClick={close}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void once(save)} disabled={busy || !name.trim() || !perms.length || !e.ok}>{t("tokens.create")}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {secret ? (
@@ -188,15 +192,17 @@ export function MyTokens({ canCreate = false, canEditTokens = canCreate }: { can
   const choices = useLoad<Choice[]>(editing ? `/v1/me/token-choices?org=${encodeURIComponent(editing.orgId)}` : null);
   const names = Object.fromEntries((orgs.data ?? []).map((o) => [o.id, o.name]));
   const when = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(locale === "ar" ? "ar" : undefined) : t("tokens.exp.none"));
+  const { busy, once } = useOnce();
   const revoke = async (id: string) => {
     try {
       await api.send("DELETE", `/v1/me/tokens/${encodeURIComponent(id)}`);
-      list.reload();
+      await list.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
-  const cols: UiColumn<Token>[] = [
+  const change = useOnce(); // a token's edit and switch off or on, past the dialog that started it
+  const cols = useColumns<Token>([
     { field: "name", header: t("common.name") },
     { field: "orgId", header: t("tokens.org"), render: (r) => names[r.orgId] ?? "—" },
     { field: "permissions", header: t("tokens.permissions"), render: (r) => String(r.permissions?.length ?? 0) },
@@ -212,11 +218,11 @@ export function MyTokens({ canCreate = false, canEditTokens = canCreate }: { can
             {r.disabledAt ? <Badge tone="warning">{t("kedit.state.off")}</Badge> : null}
             {canEditTokens && canEdit(r) ? <Button size="sm" variant="ghost" onClick={() => setEditing(r)}>{t("kedit.edit")}</Button> : null}
             {canEditTokens && switchAction(r) ? <Button size="sm" variant="ghost" onClick={() => setSwitching(r)}>{t(switchAction(r) === "disable" ? "kedit.off" : "kedit.on")}</Button> : null}
-            <Button size="sm" variant="ghost" onClick={() => revoke(r.id)}>{t("tokens.revoke")}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => revoke(r.id))}>{t("tokens.revoke")}</Button>
           </span>
         ),
     },
-  ];
+  ], scopeOf("me"));
   const rows = list.data ?? [];
   return (
     <Section title={t("tokens.title")} hint={t("tokens.hint")}>
@@ -228,6 +234,7 @@ export function MyTokens({ canCreate = false, canEditTokens = canCreate }: { can
           k={editing}
           url={`/v1/me/tokens/${encodeURIComponent(editing.id)}`}
           allowNone
+          lock={change}
           label={(id) => {
             const p = (choices.data ?? []).flatMap((c) => c.permissions).find((x) => x.id === id);
             return p ? p.name || p.key : "";
@@ -240,6 +247,7 @@ export function MyTokens({ canCreate = false, canEditTokens = canCreate }: { can
       {switching ? (
         <SwitchKeyDialog
           k={switching}
+          lock={change}
           disable={switchAction(switching) === "disable"}
           act={() => api.send("POST", `/v1/me/tokens/${encodeURIComponent(switching.id)}/${switchAction(switching) === "disable" ? "disable" : "enable"}`, {})}
           onClose={() => setSwitching(null)}

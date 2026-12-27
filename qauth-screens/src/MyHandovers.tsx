@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Button } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { useOnce } from "./once.js";
 
 interface Mine {
   id: string;
@@ -21,12 +22,13 @@ export function MyHandovers() {
   const { t, api } = useScreens();
   const list = useLoad<Mine[]>("/v1/me/handovers");
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const answer = async (id: string, what: "accept" | "decline") => {
     setMsg(null);
     try {
       await api.send("POST", `/v1/me/handovers/${encodeURIComponent(id)}/${what}`, {});
       setMsg({ tone: "success", text: t(what === "accept" ? "ho.accepted" : "ho.declined") });
-      list.reload();
+      await list.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -43,8 +45,8 @@ export function MyHandovers() {
             <span>{t(h.canAccept ? "ho.mineOffered" : h.status === "awaiting_approval" ? "ho.mineApproval" : "ho.minePending", { org: h.orgName, by: h.startedBy })}</span>
             {h.canAccept ? (
               <>
-                <Button size="sm" variant="primary" onClick={() => void answer(h.id, "accept")}>{t("ho.accept")}</Button>
-                <Button size="sm" variant="ghost" onClick={() => void answer(h.id, "decline")}>{t("ho.decline")}</Button>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => void once(() => answer(h.id, "accept"))}>{t("ho.accept")}</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => answer(h.id, "decline"))}>{t("ho.decline")}</Button>
               </>
             ) : null}
           </span>

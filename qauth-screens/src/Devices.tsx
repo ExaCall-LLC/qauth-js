@@ -2,8 +2,11 @@ import { useReturnFocus } from "./focus.js";
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Switch, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useColumns } from "./columns.js";
 import { ScreenError } from "./transport.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { useOnce } from "./once.js";
 
 type DeviceType = "tv" | "phone" | "computer" | "other";
 
@@ -90,7 +93,8 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
   useEffect(() => {
     if (!appId && data?.apps.length) setAppId(data.apps[0].id);
   }, [appId, data]);
-  const run = async (fn: () => Promise<unknown>, ok?: string) => {
+  const { busy, once } = useOnce();
+  const run = (fn: () => Promise<unknown>, ok?: string) => once(async () => {
     setMsg(null);
     try {
       await fn();
@@ -98,11 +102,11 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     } finally {
-      list.reload();
+      await list.reload();
     }
-  };
+  });
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : undefined);
-  const cols: UiColumn<Device>[] = [
+  const cols = useColumns<Device>([
     {
       field: "name",
       header: t("devices.name"),
@@ -124,11 +128,11 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
       render: (r) => (
         <span style={{ display: "inline-flex", gap: 4 }}>
           <Button size="sm" variant="ghost" onClick={() => (setRename(r), setName(r.name), setShared(r.shared))}>{t("devices.rename")}</Button>
-          <Button size="sm" variant="ghost" onClick={() => run(() => api.send("DELETE", `/v1/me/devices/${encodeURIComponent(r.id)}`))}>{t("account.end")}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.send("DELETE", `/v1/me/devices/${encodeURIComponent(r.id)}`))}>{t("account.end")}</Button>
         </span>
       ),
     },
-  ];
+  ], scopeOf("me", session));
   const pairApps = (data?.apps ?? []).filter((a) => a.pairing);
   // this device is known (the session you passed, or the one qAuth knows
   // for its own apps): the others can be signed out, this one stays
@@ -155,6 +159,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
         {tvs > 0 ? (
           <Button
             variant="ghost"
+            disabled={busy}
             onClick={() =>
               // your own device stays when the session is known; "all TVs" otherwise means all of them
               run(() => api.send("DELETE", `/v1/me/devices?type=tv&${session ? `session=${encodeURIComponent(session)}` : "includeCurrent=true"}`, {}))
@@ -166,6 +171,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
         {here && others > 0 ? (
           <Button
             variant="ghost"
+            disabled={busy}
             onClick={() =>
               run(async () => {
                 const r = await api.send<{ count: number }>("DELETE", `/v1/me/devices${session ? `?session=${encodeURIComponent(session)}` : ""}`, {});
@@ -178,6 +184,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
         ) : null}
         {pairApps.length ? (
           <Button
+            disabled={busy}
             onClick={() =>
               run(async () => {
                 const target = pairApps.find((a) => a.id === appId) ?? pairApps[0];
@@ -213,6 +220,7 @@ export function MyDevices({ app, session }: { app?: string; session?: string }) 
             <Button variant="ghost" onClick={() => setRename(null)}>{t("common.cancel")}</Button>
             <Button
               variant="primary"
+              disabled={busy}
               onClick={() => {
                 const d = rename;
                 setRename(null);
@@ -253,6 +261,7 @@ export function DeviceApproval({ code: initial = "", clientId }: { code?: string
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
+  const { busy, once } = useOnce();
   const decide = async (decision: "approve" | "deny") => {
     setMsg(null);
     try {
@@ -323,8 +332,8 @@ export function DeviceApproval({ code: initial = "", clientId }: { code?: string
             </label>
           ) : null}
           <div style={{ display: "flex", gap: 8 }}>
-            <Button variant="primary" disabled={(!!dev.choices?.length && !number) || (dev.otherNetwork && !confirm)} onClick={() => void decide("approve")}>{t("approve.approve")}</Button>
-            <Button variant="ghost" onClick={() => void decide("deny")}>{t("approve.deny")}</Button>
+            <Button variant="primary" disabled={busy || (!!dev.choices?.length && !number) || (dev.otherNetwork && !confirm)} onClick={() => void once(() => decide("approve"))}>{t("approve.approve")}</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void once(() => decide("deny"))}>{t("approve.deny")}</Button>
           </div>
         </div>
       )}

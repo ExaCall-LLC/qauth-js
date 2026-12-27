@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Alert, Button, FormField, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
 import { Section } from "./shared.js";
+import { useOnce } from "./once.js";
 
 type Channel = "sms" | "voice" | "email" | "authenticator";
 interface Started {
@@ -41,23 +42,31 @@ export function ConfirmAction({ template, variables, title, summary, onVerified,
   const [v, setV] = useState<Started | null>(null);
   const [code, setCode] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   const [wait, setWait] = useState(0);
   const [spent, setSpent] = useState(false);
   const started = useRef(false);
+  // the app's onVerified is running: the code is not checked again, and Cancel stays
+  const handing = useRef(false);
+  const [handed, setHanded] = useState(false);
+  const hand = (requestId: string) => {
+    const done = () => ((handing.current = false), setHanded(false));
+    handing.current = true;
+    setHanded(true);
+    // (an app's onVerified may be async; it is not waited for with the lock held)
+    new Promise<unknown>((resolve) => resolve(onVerified(requestId))).then(done, (e) => (done(), setErr((e as Error).message)));
+  };
   const vars = JSON.stringify(variables ?? {});
 
-  const start = useCallback(async () => {
-    setErr(null), setSpent(false), setCode(""), setBusy(true);
+  const start = useCallback(() => once(async () => {
+    setErr(null), setSpent(false), setCode("");
     try {
       setV(await api.send<Started>("POST", "/v1/verifications", { template, variables: JSON.parse(vars) }));
       setWait(RESEND_AFTER);
     } catch (e) {
       setErr((e as Error).message);
-    } finally {
-      setBusy(false);
     }
-  }, [api, template, vars]);
+  }), [api, template, vars, once]);
 
   useEffect(() => {
     if (started.current) return;
@@ -70,32 +79,28 @@ export function ConfirmAction({ template, variables, title, summary, onVerified,
     return () => clearTimeout(id);
   }, [wait]);
 
-  const resend = async (channel?: Channel) => {
-    if (!v) return;
-    setErr(null), setBusy(true);
+  const resend = (channel?: Channel) => once(async () => {
+    if (!v || handing.current) return;
+    setErr(null);
     try {
       setV(await api.send<Started>("POST", `/v1/verifications/${encodeURIComponent(v.requestId)}/resend`, channel ? { channel } : {}));
       setCode(""), setWait(RESEND_AFTER);
     } catch (e) {
       setErr((e as Error).message);
-    } finally {
-      setBusy(false);
     }
-  };
-  const confirm = async () => {
-    if (!v) return;
-    setErr(null), setBusy(true);
+  });
+  const confirm = () => once(async () => {
+    if (!v || handing.current) return;
+    setErr(null);
     try {
       const r = await api.send<{ status: string; triesLeft: number }>("POST", `/v1/verifications/${encodeURIComponent(v.requestId)}/check`, { code: code.trim() });
-      if (r.status === "verified") return onVerified(v.requestId);
+      if (r.status === "verified") return hand(v.requestId);
       if (r.status === "spent") setSpent(true);
       else setErr(t("confirm.wrong", { n: r.triesLeft }));
     } catch (e) {
       setErr((e as Error).message);
-    } finally {
-      setBusy(false);
     }
-  };
+  });
 
   const where = v ? (v.channel === "authenticator" ? t("confirm.fromApp") : t(v.channel === "voice" ? "confirm.calling" : "confirm.sent", { to: v.sentTo })) : "";
   const others = v ? v.channels.filter((c) => c !== v.channel) : [];
@@ -118,7 +123,7 @@ export function ConfirmAction({ template, variables, title, summary, onVerified,
             <TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" dir="ltr" autoFocus />
           </FormField>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Button variant="primary" onClick={() => void confirm()} disabled={busy || !code.trim()}>
+            <Button variant="primary" onClick={() => void confirm()} disabled={busy || handed || !code.trim()}>
               {t("confirm.confirm")}
             </Button>
             {onCancel ? (
@@ -129,12 +134,12 @@ export function ConfirmAction({ template, variables, title, summary, onVerified,
           </div>
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 13 }}>
             {v.channel !== "authenticator" ? (
-              <Button size="sm" variant="ghost" onClick={() => void resend()} disabled={busy || wait > 0}>
+              <Button size="sm" variant="ghost" onClick={() => void resend()} disabled={busy || handed || wait > 0}>
                 {wait > 0 ? t("confirm.againIn", { s: wait }) : t("confirm.again")}
               </Button>
             ) : null}
             {others.map((c) => (
-              <Button key={c} size="sm" variant="ghost" onClick={() => void resend(c)} disabled={busy}>
+              <Button key={c} size="sm" variant="ghost" onClick={() => void resend(c)} disabled={busy || handed}>
                 {t(`confirm.use.${c}`)}
               </Button>
             ))}

@@ -1,40 +1,43 @@
 import { useReturnFocus } from "./focus.js";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { useReload } from "./reload.js";
 import { ScreenError } from "./transport.js";
 import { useStep } from "./StepCheck.js";
+import { useOnce } from "./once.js";
 
 export type Msg = { tone: "success" | "danger"; text: string } | null;
 
 /** Loads a value from the proxy; reload() fetches it again. */
-export function useLoad<T>(path: string | null): { data: T | undefined; meta: Record<string, unknown> | undefined; error: string | null; status: number | null; loading: boolean; reload: () => void } {
+export function useLoad<T>(path: string | null): { data: T | undefined; meta: Record<string, unknown> | undefined; error: string | null; status: number | null; loading: boolean; reload: () => Promise<void> } {
   const { api } = useScreens();
   const [data, setData] = useState<T>();
   const [meta, setMeta] = useState<Record<string, unknown>>();
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<number | null>(null); // the refusal's HTTP status, when there is one
   const [loading, setLoading] = useState(true);
-  const [n, setN] = useState(0);
+  const { n, reload, settled } = useReload(path);
   useEffect(() => {
-    if (!path) return;
+    if (!path) return settled(); // nothing to read: no reload waits for it
     let live = true;
     setLoading(true);
     (api.getWithMeta ? api.getWithMeta<T>(path) : api.get<T>(path).then((d) => ({ data: d, meta: undefined }))).then(
-      (r) => live && (setData(r.data), setMeta(r.meta), setError(null), setStatus(null), setLoading(false)),
-      (e: Error) => live && (setError(e.message), setStatus(e instanceof ScreenError ? e.status : null), setLoading(false)),
+      (r) => live && (setData(r.data), setMeta(r.meta), setError(null), setStatus(null), setLoading(false), settled()),
+      (e: Error) => live && (setError(e.message), setStatus(e instanceof ScreenError ? e.status : null), setLoading(false), settled()),
     );
     return () => {
       live = false;
     };
   }, [api, path, n]);
-  return { data, meta, error, status, loading, reload: useCallback(() => setN((x) => x + 1), []) };
+  return { data, meta, error, status, loading, reload };
 }
 
 export function Section({ title, hint, children }: { title: ReactNode; hint?: ReactNode; children: ReactNode }) {
   return (
     <Card>
-      <div style={{ display: "grid", gap: 12 }}>
+      {/* marked: a removed row's focus goes to its section's heading (focus.ts) */}
+      <div data-qauth-section="" style={{ display: "grid", gap: 12 }}>
         <div>
           <h3 style={{ margin: 0, fontSize: 16 }}>{title}</h3>
           {hint ? <p style={{ margin: "4px 0 0", fontSize: 13, opacity: 0.75 }}>{hint}</p> : null}
@@ -100,12 +103,19 @@ function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?:
   const [waived, setWaived] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // each opening of the dialog: a send left running does not hold back the next one's, nor speak in it
+  const opened = useRef(0);
+  const check = useOnce();
+  const mail = useOnce();
   const confirm = useCallback(<T,>(run: (p?: Proof) => Promise<T>, title?: string): Promise<T | undefined> => {
     return run().catch((e) => {
       const to = emailCheckOf(e);
       if (to === null) throw e;
       return new Promise<T | undefined>((resolve, reject) => {
-        setEmailCode(""), setSentTo(""), setWaived(false), setErr(null);
+        setEmailCode(""), setSentTo(""), setWaived(false), setErr(null), setBusy(false);
+        const mine = ++opened.current;
+        // closed by the person, or another one opened since: this one writes nothing on the screen
+        const gone = () => opened.current !== mine;
         setState({
           emailCheck: to,
           title,
@@ -113,9 +123,11 @@ function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?:
           run: async (p: Proof) => {
             try {
               const out = await run(p);
-              setState(null);
+              if (!gone()) setState(null);
               resolve(out);
             } catch (e2) {
+              // no dialog left to say it in: the caller is told (it is not a cancellation)
+              if (gone()) return reject(e2);
               const again = emailCheckOf(e2);
               if (again !== null) {
                 setState((st) => (st ? { ...st, emailCheck: again } : st));
@@ -134,30 +146,46 @@ function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?:
       });
     });
   }, []);
-  const go = async (p: Proof) => {
-    if (!state) return;
-    setErr(null);
-    setBusy(true);
-    try {
-      await state.run(p);
-    } finally {
-      setBusy(false);
-    }
+  const go = (p: Proof) => {
+    const mine = opened.current;
+    return check.once(async () => {
+      if (!state) return;
+      setErr(null);
+      setBusy(true);
+      try {
+        await state.run(p);
+      } finally {
+        if (opened.current === mine) setBusy(false);
+      }
+    }, mine);
   };
-  const sendEmail = async () => {
-    setErr(null);
-    try {
-      const r = await api.send<{ codeSentTo?: string; waived?: boolean }>("POST", "/v1/me/confirm/email");
-      if (r.waived) setWaived(true);
-      else setSentTo(r.codeSentTo ?? "");
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+  const sendEmail = () => {
+    const mine = opened.current;
+    return mail.once(async () => {
+      setErr(null);
+      setBusy(true);
+      try {
+        const r = await api.send<{ codeSentTo?: string; waived?: boolean }>("POST", "/v1/me/confirm/email");
+        if (opened.current !== mine) return;
+        if (r.waived) setWaived(true);
+        else setSentTo(r.codeSentTo ?? "");
+      } catch (e) {
+        if (opened.current === mine) setErr((e as Error).message);
+      } finally {
+        if (opened.current === mine) setBusy(false);
+      }
+    }, mine);
   };
   // waived: nothing to type, Continue repeats the call; else Continue needs the code
   const ready = waived || (!!sentTo && !!emailCode);
   const dialog = (
-    <Dialog open={!!state} onOpenChange={(o) => { if (!o && state) { state.cancel(); setState(null); } }} title={state?.title ?? t("common.confirmTitle")}
+    <Dialog open={!!state} onOpenChange={(o) => {
+      if (o || !state) return;
+      // closed while the change runs: the caller still waits for its answer (a lock it holds stays held)
+      if (!check.isRunning(opened.current)) state.cancel();
+      opened.current++;
+      setState(null);
+    }} title={state?.title ?? t("common.confirmTitle")}
       footer={sentTo || waived ? <Button variant="primary" onClick={() => void go({ emailCode: emailCode || undefined })} disabled={busy || !ready}>{t("common.continue")}</Button> : null}>
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {state ? (

@@ -4,6 +4,7 @@ import { useScreens } from "./context.js";
 import { Section } from "./shared.js";
 import { ScreenError } from "./transport.js";
 import { MIN_CODE_DIGITS, codeDigits, outcomeOf, type CodeAttempt, type CodeResult } from "./codeStepRules.js";
+import { useOnce } from "./once.js";
 
 export type { CodeAttempt, CodeResult } from "./codeStepRules.js";
 
@@ -132,7 +133,8 @@ export function CodeBody({ purpose, via = "email", length = 6, resendAfter = 30,
     [t, via, holdSending],
   );
 
-  const sendCode = useCallback(async () => {
+  const { once } = useOnce();
+  const sendCode = useCallback(() => once(async () => {
     setErr(null), setBusy(true), setText("");
     waitAlert.current = null;
     try {
@@ -144,7 +146,7 @@ export function CodeBody({ purpose, via = "email", length = 6, resendAfter = 30,
     } finally {
       if (alive.current) setBusy(false);
     }
-  }, [api, purpose, via, locale, resendAfter, problem, holdSending]);
+  }), [api, purpose, via, locale, resendAfter, problem, holdSending, once]);
   send.current = sendCode;
 
   useEffect(() => {

@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { Alert, Button, Checkbox, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";
+import { useOnce } from "./once.js";
+import { useReturnFocus } from "./focus.js";
 
 interface Handover {
   id: string;
@@ -27,18 +30,24 @@ export interface HandoverAdmin {
  * with a cancel button, or the dialog that starts one. For the
  * organization's admins, signed in (a key is refused by qAuth).
  */
-export function OrgHandover({ orgId, admins = [] }: { orgId: string; admins?: HandoverAdmin[] }) {
+export function OrgHandover(props: Parameters<typeof OrgHandoverScreen>[0]) {
+  return <OrgHandoverScreen key={scopeOf(props.orgId)} {...props} />;
+}
+
+function OrgHandoverScreen({ orgId, admins = [] }: { orgId: string; admins?: HandoverAdmin[] }) {
   const { t, api } = useScreens();
   const base = `/v1/orgs/${encodeURIComponent(orgId)}/handovers`;
   const list = useLoad<Handover[]>(`${base}?status=open`);
   const [msg, setMsg] = useState<Msg>(null);
   const waiting = (list.data ?? []).filter((h) => ["awaiting_approval", "offered", "pending", "completing"].includes(h.status));
+  const { busy, once } = useOnce();
+  const [starting, setStarting] = useState(false); // the start dialog: it stays while open, also while the list is read again
   const cancel = async (id: string) => {
     setMsg(null);
     try {
       await api.send("DELETE", `${base}/${encodeURIComponent(id)}`);
       setMsg({ tone: "success", text: t("ho.cancelled") });
-      list.reload();
+      await list.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -59,24 +68,25 @@ export function OrgHandover({ orgId, admins = [] }: { orgId: string; admins?: Ha
                 date: new Date(h.expiresAt).toLocaleDateString(),
               })}
             </span>
-            <Button size="sm" variant="ghost" onClick={() => void cancel(h.id)}>{t("ho.cancel")}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => cancel(h.id))}>{t("ho.cancel")}</Button>
           </span>
         </Alert>
       ))}
-      {!list.loading && waiting.length === 0 ? <StartHandover base={base} admins={admins} onDone={list.reload} /> : null}
+      {starting || (!list.loading && waiting.length === 0) ? <StartHandover base={base} admins={admins} open={starting} setOpen={setStarting} onDone={list.reload} /> : null}
     </Section>
   );
 }
 
-function StartHandover({ base, admins, onDone }: { base: string; admins: HandoverAdmin[]; onDone: () => void }) {
+function StartHandover({ base, admins, open, setOpen, onDone }: { base: string; admins: HandoverAdmin[]; open: boolean; setOpen: (open: boolean) => void; onDone: () => void }) {
   const { t, api } = useScreens();
-  const [open, setOpen] = useState(false);
+  useReturnFocus(open); // its button is gone once a handover waits
   const [email, setEmail] = useState("");
   const [invite, setInvite] = useState(false);
   const [outgoing, setOutgoing] = useState("all");
   const [then, setThen] = useState<"remove" | "member">("member");
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<{ email: string; out: Started } | null>(null);
+  const { busy, once } = useOnce();
   const save = async () => {
     setErr(null);
     try {
@@ -97,7 +107,7 @@ function StartHandover({ base, admins, onDone }: { base: string; admins: Handove
       trigger={<Button>{t("ho.start")}</Button>}
       title={t("ho.title")}
       description={t("ho.hint")}
-      footer={done ? <Button variant="primary" onClick={() => setOpen(false)}>{t("common.done")}</Button> : <Button variant="primary" onClick={save} disabled={!email.trim()}>{t("ho.start")}</Button>}
+      footer={done ? <Button variant="primary" onClick={() => setOpen(false)}>{t("common.done")}</Button> : <Button variant="primary" onClick={() => void once(save)} disabled={busy || !email.trim()}>{t("ho.start")}</Button>}
     >
       {err ? <Alert tone="danger">{err}</Alert> : null}
       {done ? (

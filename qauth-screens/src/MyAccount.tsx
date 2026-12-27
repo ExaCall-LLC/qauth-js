@@ -3,12 +3,15 @@ import { useEffect, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { Alert, Badge, Button, Dialog, FormField, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
 import { useScreens } from "./context.js";
+import { scopeOf } from "./scope.js";
+import { useColumns } from "./columns.js";
 import type { MessageKey } from "./i18n.js";
 import { Note, Section, useConfirm, useLoad, type Msg } from "./shared.js";
 import { createPasskey, passkeysAvailable } from "./webauthn.js";
 import { MyTokens } from "./Tokens.js";
 import { RecentActivity } from "./Activity.js";
 import { MyHandovers } from "./MyHandovers.js";
+import { useOnce } from "./once.js";
 
 interface Security {
   email: string;
@@ -95,6 +98,7 @@ function PasswordSection() {
   const [next, setNext] = useState("");
   const [rep, setRep] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const save = async () => {
     if (next !== rep) return setMsg({ tone: "danger", text: t("account.mismatch") });
     try {
@@ -111,18 +115,19 @@ function PasswordSection() {
       <FormField label={t("account.current")}><TextInput type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" /></FormField>
       <FormField label={t("account.new")}><TextInput type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" /></FormField>
       <FormField label={t("account.repeat")}><TextInput type="password" value={rep} onChange={(e) => setRep(e.target.value)} autoComplete="new-password" /></FormField>
-      <div><Button variant="primary" onClick={save} disabled={!cur || !next}>{t("account.change")}</Button></div>
+      <div><Button variant="primary" onClick={() => void once(save)} disabled={busy || !cur || !next}>{t("account.change")}</Button></div>
     </Section>
   );
 }
 
-function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void }) {
+function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => Promise<unknown> }) {
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [setup, setSetup] = useState<{ uri: string; secret: string } | null>(null);
   const [qr, setQr] = useState("");
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   useEffect(() => {
     if (setup) void QRCode.toDataURL(setup.uri, { margin: 1, width: 192 }).then(setQr);
   }, [setup]);
@@ -139,7 +144,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
     try {
       if ((await confirm(() => api.send("POST", "/v1/me/authenticator/verify", { code }))) === undefined) return;
       setSetup(null), setCode(""), setMsg({ tone: "success", text: t("account.authDone") });
-      reload();
+      await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -151,9 +156,9 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Badge tone={on ? "success" : "neutral"}>{on ? t("account.authOn") : t("account.authOff")}</Badge>
         {on ? (
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/authenticator", {})), reload)}>{t("common.remove")}</Button>
+          <Button key="remove" size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/authenticator", {})), reload))}>{t("common.remove")}</Button>
         ) : !setup ? (
-          <Button size="sm" onClick={start}>{t("account.authSetUp")}</Button>
+          <Button key="setup" size="sm" onClick={() => void once(start)} disabled={busy}>{t("account.authSetUp")}</Button>
         ) : null}
       </div>
       {setup ? (
@@ -162,7 +167,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
           {qr ? <img src={qr} alt="" width={192} height={192} /> : null}
           <code style={{ fontSize: 13, wordBreak: "break-all" }}>{t("account.authKey")}: {setup.secret}</code>
           <FormField label={t("account.authCode")}><TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" /></FormField>
-          <div><Button variant="primary" onClick={verify} disabled={code.length < 6}>{t("common.continue")}</Button></div>
+          <div><Button variant="primary" onClick={() => void once(verify)} disabled={busy || code.length < 6}>{t("common.continue")}</Button></div>
         </div>
       ) : null}
     </Section>
@@ -170,14 +175,15 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => void 
 }
 
 /** Every second-step way with the person's state; one of the ready ones is the preferred way sign-in opens on. */
-function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; reload: () => void }) {
+function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; reload: () => Promise<unknown> }) {
   const { t, api } = useScreens();
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const prefer = async (method: string) => {
     try {
       await api.send("PUT", "/v1/me/second-step/preferred", { method });
       setMsg({ tone: "success", text: t("account.wayPreferredSet", { way: t(`account.way.${method}` as MessageKey) }) });
-      reload();
+      await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -191,7 +197,7 @@ function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; re
             <span style={{ fontWeight: 500 }}>{t(`account.way.${w.method}` as MessageKey)}</span>
             <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
               <Badge tone={w.status === "ready" ? "success" : "neutral"}>{t(`account.wayState.${w.status}` as MessageKey)}</Badge>
-              {w.preferred ? <Badge tone="info">{t("account.wayPreferred")}</Badge> : w.status === "ready" && w.method !== "recovery" ? <Button size="sm" variant="ghost" onClick={() => void prefer(w.method)}>{t("account.wayMake")}</Button> : null}
+              {w.preferred ? <Badge tone="info">{t("account.wayPreferred")}</Badge> : w.status === "ready" && w.method !== "recovery" ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => prefer(w.method))}>{t("account.wayMake")}</Button> : null}
             </span>
           </div>
         ))}
@@ -200,13 +206,14 @@ function WaysSection({ ways, reload }: { ways: NonNullable<Security["ways"]>; re
   );
 }
 
-function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pending?: string; canEdit: boolean; reload: () => void }) {
+function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pending?: string; canEdit: boolean; reload: () => Promise<unknown> }) {
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [number, setNumber] = useState("");
   const [sentTo, setSentTo] = useState("");
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const add = async () => {
     try {
       const r = await confirm((p) => api.send<{ codeSentTo: string }>("POST", "/v1/me/phone", { phone: number, ...(p ?? {}) }));
@@ -220,7 +227,7 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
     try {
       if ((await confirm(() => api.send("POST", "/v1/me/phone/verify", { code }))) === undefined) return;
       setSentTo(""), setCode(""), setNumber(""), setMsg({ tone: "success", text: t("account.phoneDone") });
-      reload();
+      await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -232,7 +239,7 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
       {phone ? (
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span dir="ltr">{phone}</span>
-          <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/phone", {})), reload)}>{t("common.remove")}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", "/v1/me/phone", {})), reload))}>{t("common.remove")}</Button>
         </div>
       ) : pending && !sentTo ? (
         <>
@@ -244,38 +251,35 @@ function PhoneSection({ phone, pending, canEdit, reload }: { phone?: string; pen
       ) : !sentTo ? (
         <>
           <FormField label={t("account.phoneNumber")}><TextInput type="tel" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="+966 5x xxx xxxx" dir="ltr" /></FormField>
-          <div><Button onClick={add} disabled={!number}>{t("account.phoneAdd")}</Button></div>
+          <div><Button onClick={() => void once(add)} disabled={busy || !number}>{t("account.phoneAdd")}</Button></div>
         </>
       ) : (
         <>
           <FormField label={t("account.phoneCode")}><TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" /></FormField>
-          <div><Button variant="primary" onClick={verify} disabled={!code}>{t("common.continue")}</Button></div>
+          <div><Button variant="primary" onClick={() => void once(verify)} disabled={busy || !code}>{t("common.continue")}</Button></div>
         </>
       )}
     </Section>
   );
 }
 
-function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id: string; name: string }[]; reload: () => void; onAdd?: () => void; here: boolean; hasSecond: boolean }) {
+function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id: string; name: string }[]; reload: () => Promise<unknown>; onAdd?: () => void; here: boolean; hasSecond: boolean }) {
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [made, setMade] = useState<{ passkeyId: string; options: unknown } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, once } = useOnce();
   // the browser makes the passkey (face, fingerprint or device PIN); if it
   // can't right away (no user gesture left, cancelled), "Try again" does
   const create = async (start: { passkeyId: string; options: unknown }) => {
-    setBusy(true);
     try {
       const credential = await createPasskey(start.options);
       if ((await confirm(() => api.send("POST", `/v1/me/passkeys/${encodeURIComponent(start.passkeyId)}/verify`, { credential }))) === undefined) return;
       setMade(null);
       setMsg({ tone: "success", text: t(hasSecond ? "passkey.added" : "passkey.addedFirst") });
-      reload();
+      await reload();
     } catch (e) {
       setMade(start);
       setMsg({ tone: "danger", text: (e as Error).name === "NotAllowedError" || !(e as Error).message ? t("passkey.failed") : (e as Error).message });
-    } finally {
-      setBusy(false);
     }
   };
   const add = async () => {
@@ -298,7 +302,7 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
     try {
       await api.send("PUT", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, { name });
       setMsg({ tone: "success", text: t("account.passkeyRenamed") });
-      reload();
+      await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -311,9 +315,9 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
       {here && passkeysAvailable() ? (
         <div style={{ display: "flex", gap: 8 }}>
           {made ? (
-            <Button size="sm" variant="primary" onClick={() => void create(made)} disabled={busy}>{t("passkey.tryAgain")}</Button>
+            <Button size="sm" variant="primary" onClick={() => void once(() => create(made))} disabled={busy}>{t("passkey.tryAgain")}</Button>
           ) : (
-            <Button size="sm" onClick={() => void add()} disabled={busy}>{t("account.passkeyAdd")}</Button>
+            <Button size="sm" onClick={() => void once(add)} disabled={busy}>{t("account.passkeyAdd")}</Button>
           )}
         </div>
       ) : onAdd ? <div><Button size="sm" onClick={onAdd}>{t("account.passkeyAdd")}</Button></div> : null}
@@ -322,12 +326,12 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
           <span>{k.name || t("account.passkeys")}</span>
           <span style={{ display: "inline-flex", gap: 4 }}>
             <Button size="sm" variant="ghost" onClick={() => (setRenaming(k), setName(k.name))}>{t("account.passkeyRename")}</Button>
-            <Button size="sm" variant="ghost" onClick={() => void run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, {})), reload)}>{t("common.remove")}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => run(msgSetter(setMsg), () => confirm(() => api.send("DELETE", `/v1/me/passkeys/${encodeURIComponent(k.id)}`, {})), reload))}>{t("common.remove")}</Button>
           </span>
         </div>
       ))}
       <Dialog open={!!renaming} onOpenChange={(o) => !o && setRenaming(null)} title={t("account.passkeyRename")}
-        footer={<Button variant="primary" onClick={() => void rename()} disabled={!name.trim()}>{t("common.save")}</Button>}>
+        footer={<Button variant="primary" onClick={() => void once(rename)} disabled={busy || !name.trim()}>{t("common.save")}</Button>}>
         <FormField label={t("account.passkeyName")}>
           <TextInput value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
         </FormField>
@@ -336,16 +340,17 @@ function PasskeysSection({ keys, reload, onAdd, here, hasSecond }: { keys: { id:
   );
 }
 
-function RecoverySection({ left, reload }: { left: number; reload: () => void }) {
+function RecoverySection({ left, reload }: { left: number; reload: () => Promise<unknown> }) {
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [codes, setCodes] = useState<string[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
+  const { busy, once } = useOnce();
   const make = async () => {
     setMsg(null);
     try {
       const r = await confirm((p) => api.send<{ codes: string[] }>("POST", "/v1/me/recovery-codes", { ...(p ?? {}) }));
-      if (r) setCodes(r.codes), reload();
+      if (r) setCodes(r.codes), await reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
@@ -361,7 +366,7 @@ function RecoverySection({ left, reload }: { left: number; reload: () => void })
           <div><Button onClick={() => setCodes(null)}>{t("common.done")}</Button></div>
         </>
       ) : (
-        <div><Button size="sm" onClick={() => void make()}>{t("account.recoveryNew")}</Button></div>
+        <div><Button size="sm" onClick={() => void once(make)} disabled={busy}>{t("account.recoveryNew")}</Button></div>
       )}
     </Section>
   );
@@ -373,28 +378,28 @@ function SessionsSection() {
   const [msg, setMsg] = useState<Msg>(null);
   // from your app qAuth lists only this app's own sessions, and counts the person's others (EXA-1095)
   const others = Number(list.meta?.otherSessions ?? 0);
+  const { busy, once } = useOnce();
   const end = async (path: string) => {
     try {
       await api.send("DELETE", path);
-      list.reload();
+      await list.reload();
     } catch (e) {
       setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
-  const endAll = () =>
-    void run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/sessions", {}), list.reload);
+  const endAll = () => run(msgSetter(setMsg), () => api.send("DELETE", "/v1/me/sessions", {}), list.reload);
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "ar" ? "ar" : undefined);
-  const cols: UiColumn<Session>[] = [
+  const cols = useColumns<Session>([
     { field: "device", header: t("account.device"), render: (r) => r.device || "—" },
     { field: "lastUsed", header: t("account.lastUsed"), render: (r) => when(r.lastUsed) },
-    { field: "id", header: "", render: (r) => <Button size="sm" variant="ghost" onClick={() => end(`/v1/me/sessions/${encodeURIComponent(r.id)}`)}>{t("account.end")}</Button> },
-  ];
+    { field: "id", header: "", render: (r) => <Button size="sm" variant="ghost" disabled={busy} onClick={() => void once(() => end(`/v1/me/sessions/${encodeURIComponent(r.id)}`))}>{t("account.end")}</Button> },
+  ], scopeOf("me"));
   return (
     <Section title={t("account.sessions")} hint={t("account.endAllHint")}>
       <Note msg={msg} />
       <Table<Session> data={list.data ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       {others > 0 ? <Alert tone="info">{t("account.otherSessions", { n: others })}</Alert> : null}
-      <div><Button variant="ghost" onClick={endAll}>{t("account.endAll")}</Button></div>
+      <div><Button variant="ghost" onClick={() => void once(endAll)} disabled={busy}>{t("account.endAll")}</Button></div>
     </Section>
   );
 }
@@ -402,10 +407,10 @@ function SessionsSection() {
 const msgSetter = (set: (m: Msg) => void) => set;
 
 /** Runs a change that may ask to confirm; reloads after it (not after a cancel). */
-async function run(setMsg: (m: Msg) => void, change: () => Promise<unknown>, reload: () => void) {
+async function run(setMsg: (m: Msg) => void, change: () => Promise<unknown>, reload: () => Promise<unknown>) {
   setMsg(null);
   try {
-    if ((await change()) !== undefined) reload();
+    if ((await change()) !== undefined) await reload();
   } catch (e) {
     setMsg({ tone: "danger", text: (e as Error).message });
   }
