@@ -136,11 +136,11 @@ describe("STEP_NEEDED: the screens ask for the second step, then do what was pre
   });
 
   it("a passkey this browser can't use, with nothing else: says what to do instead", async () => {
-    stubPasskey(async () => { throw new Error("NotAllowedError"); });
+    stubPasskey(async () => { throw new DOMException("no", "SecurityError"); });
     const { el, unmount } = await render(<QAuthScreens transport={passkeyWorld(["passkey"])}><MyAccount sessions={false} tokens={false} activity={false} /></QAuthScreens>);
     await click(newCodes(el));
     await click(button("Use my passkey"));
-    expect(document.body.textContent).toContain("That passkey didn't work here.");
+    expect(document.body.textContent).toContain("Your passkey can't be used on this page.");
     expect(document.body.textContent).toContain("private window");
     await unmount();
   });

@@ -181,6 +181,10 @@ export function createForwarder(deps: ForwardDeps, o: ForwardOptions): (req: Req
         if (v !== null && !(h === "content-type" && !body)) headers.set(h, v);
       }
       if (!headers.has("accept")) headers.set("accept", "application/json");
+      // which page a change is for (qAuth offers only second steps that work there); never the caller's own word for it
+      headers.delete("x-qauth-page-origin");
+      const page = method === "GET" ? null : req.headers.get("origin");
+      if (page) headers.set("x-qauth-page-origin", page);
       if (org !== undefined && orgHeader) headers.set(orgHeader, org);
       if (o.browser) {
         const ua = clean(req.headers.get("user-agent"));

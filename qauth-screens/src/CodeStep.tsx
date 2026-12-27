@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, FormField, TextInput } from "@isdlc.ai/ui";
+import { Alert, Button, FormField } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { Section } from "./shared.js";
 import { ScreenError } from "./transport.js";

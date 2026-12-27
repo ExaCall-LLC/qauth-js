@@ -1,6 +1,7 @@
 import { useReturnFocus } from "./focus.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
+import { Alert, Button, Dialog, FormField, Select } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import type { useOnce } from "./once.js";
 import { ScreenError } from "./transport.js";

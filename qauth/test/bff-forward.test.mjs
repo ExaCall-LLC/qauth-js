@@ -345,3 +345,12 @@ test("answers that are not streams are capped (502 UPSTREAM_TOO_LARGE); event st
   d.state.reply = () => new Response("w".repeat(1_048_576), { status: 200, headers: { "content-type": "text/plain" } });
   assert.equal((await d.call("/api/qphone/v1/x")).status, 200);
 });
+
+test("the page a change is for goes upstream as a hint, never the caller's own (EXA-2621)", async () => {
+  const f = await rig({ forwardHeaders: ["x-qauth-page-origin"] });
+  await f.call("/api/qphone/v1/x", { method: "POST", headers: { "x-qauth-request": "1", origin: "https://app.test", "x-qauth-page-origin": "https://forged.test" } });
+  await f.call("/api/qphone/v1/x", { headers: { "x-qauth-page-origin": "https://forged.test" } });
+  assert.equal(f.calls[0].headers.get("x-qauth-page-origin"), "https://app.test");
+  assert.equal(f.calls[0].headers.get("origin"), null);
+  assert.equal(f.calls[1].headers.get("x-qauth-page-origin"), null);
+});

@@ -1,9 +1,10 @@
 import { useReturnFocus } from "./focus.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
+import { Alert, Button, Dialog, FormField } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { ScreenError } from "./transport.js";
-import { answerPasskey } from "./webauthn.js";
+import { answerPasskey, passkeysAvailable } from "./webauthn.js";
 import type { MessageKey } from "./i18n.js";
 import { useOnce } from "./once.js";
 
@@ -17,8 +18,17 @@ const REFUSALS: Record<string, MessageKey> = {
   STEP_CODE_WRONG: "step.err.wrong", STEP_RECOVERY_WRONG: "step.err.recovery", STEP_CODE_EXPIRED: "step.err.expired",
   STEP_TRIES: "step.err.tries", STEP_LOCKED: "step.err.locked", RATE_LIMITED: "step.err.locked",
   STEP_SEND_LIMIT: "step.err.sendLimit", STEP_SEND_FAILED: "step.err.send", STEP_WAY_UNAVAILABLE: "step.err.way",
-  SESSION_ENDED: "ended.body", BUSY: "step.err.busy",
+  BUSY: "step.err.busy",
 };
+
+/** Refusals of the passkey way that mean it can't be used from this page: trying again won't help. */
+const NOT_HERE = ["ORIGIN_NOT_ALLOWED", "STEP_WAY_UNAVAILABLE"];
+/** The same from the browser (no related origins, an address it won't take). Cancel and time-out are NotAllowedError or AbortError. */
+const notHere = (e: unknown) =>
+  e instanceof ScreenError ? NOT_HERE.includes(e.code) : !passkeysAvailable() || ["SecurityError", "NotSupportedError"].includes((e as Error).name);
+
+/** The sign-in is over: the dialog gives way to the "signed out" window. */
+export const ended = (e: unknown) => e instanceof ScreenError && e.code === "SESSION_ENDED";
 
 /** A code is typed at once for these; the others first ask qAuth to send one (or to challenge the passkey). */
 const TYPED = ["code", "recovery"];
@@ -43,15 +53,15 @@ interface Open {
  * it; a dialog closed (or a page left) runs nothing afterwards.
  */
 export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | undefined>; dialog: ReactNode } {
-  const { t, api, locale } = useScreens();
+  const { t, api, locale, onSignInAgain } = useScreens();
   const [open, setOpen] = useState<Open | null>(null);
   const [way, setWay] = useState("");
   const [step, setStep] = useState<{ step?: string; sentTo?: string } | null>(null);
   const [code, setCode] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // a passkey this page or browser can't use, with nothing else to offer
-  const [stuck, setStuck] = useState(false);
+  // the passkey was found not to work from this page or browser: it is no longer offered
+  const [noPasskey, setNoPasskey] = useState(false);
   // the request the dialog is for; null once it is closed or the page left, so
   // that an answer arriving later does nothing
   const current = useRef<object | null>(null);
@@ -64,7 +74,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
       const ways = stepWaysOf(e);
       if (ways === null) throw e;
       return new Promise<T | undefined>((resolve, reject) => {
-        setWay(ways[0] ?? ""), setStep(null), setCode(""), setErr(null), setBusy(false), setStuck(false);
+        setWay(ways[0] ?? ""), setStep(null), setCode(""), setErr(null), setBusy(false), setNoPasskey(false);
         current.current = {};
         setOpen({ ways, done: () => void run().then(resolve, reject), cancel: () => resolve(undefined) });
       });
@@ -96,7 +106,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   const refusal = (e: unknown) => (e instanceof ScreenError && REFUSALS[e.code] ? t(REFUSALS[e.code]!) : null);
   // asks qAuth to start the way: a code is sent, or (passkey) the browser is asked at once
   const start = () => once(async () => {
-    setErr(null), setBusy(true), setStuck(false);
+    setErr(null), setBusy(true);
     const mine = current.current;
     const closed = () => current.current !== mine;
     try {
@@ -111,8 +121,11 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
       } else setStep(s), setCode("");
     } catch (e) {
       if (closed()) return; // a later opening of the dialog is not told about this one
-      setErr(refusal(e) ?? (e instanceof ScreenError && way !== "passkey" ? e.message : t("step.passkeyFailed")));
-      if (way === "passkey" && open?.ways.length === 1) setStuck(true);
+      if (ended(e)) return close(); // the "signed out" window says it
+      if (way !== "passkey") setErr(refusal(e) ?? (e instanceof ScreenError ? e.message : t("step.err.send")));
+      else if (notHere(e)) {
+        setNoPasskey(true), setWay(open?.ways.find((w) => w !== "passkey") ?? ""), setStep(null), setCode("");
+      } else setErr(refusal(e) ?? t("step.passkeyFailed"));
     } finally {
       if (!closed()) setBusy(false);
     }
@@ -125,6 +138,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
       if (current.current === mine) passed();
     } catch (e) {
       if (current.current !== mine) return;
+      if (ended(e)) return close();
       const said = refusal(e) ?? (e as Error).message;
       // a texted or spoken code is checked once, right or wrong: ask for a new one
       const spent = way === "sms" || way === "call";
@@ -137,14 +151,20 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
   }, current.current);
 
   const typed = TYPED.includes(way) || (!!step && way !== "passkey");
-  const others = open?.ways.filter((w) => w !== way) ?? [];
+  const ways = open?.ways.filter((w) => !(noPasskey && w === "passkey")) ?? [];
+  const others = ways.filter((w) => w !== way);
+  // nothing left to ask here: a new sign-in is the way on, when the person says so
+  const stuck = !!open && ways.length === 0;
   const dialog = (
     <Dialog open={!!open} onOpenChange={(o) => { if (!o) close(); }} title={t("common.confirmTitle")}>
       {open ? (
         <div ref={frame} dir={dir} lang={locale} style={{ display: "grid", gap: 12 }}>
           {err ? <Alert tone="danger">{err}</Alert> : null}
-          <p style={{ margin: 0 }}>{t(open.ways.includes("email") ? "step.whyEmail" : open.ways.length ? "step.why" : "step.stuck")}</p>
-          {stuck ? <Alert tone="info">{t("step.stuck")}</Alert> : null}
+          <p style={{ margin: 0 }}>{t(ways.includes("email") ? "step.whyEmail" : ways.length ? "step.why" : noPasskey ? "step.passkeyNotHere" : "step.stuck")}</p>
+          {noPasskey && !stuck ? <Alert tone="info">{t("step.passkeyNotHereOther")}</Alert> : null}
+          {stuck && onSignInAgain ? (
+            <div><Button type="button" variant="primary" onClick={() => { close(); onSignInAgain(); }}>{t("ended.signIn")}</Button></div>
+          ) : null}
           {typed ? (
             <form onSubmit={(e) => { e.preventDefault(); if (code.trim()) void verify(); }} style={{ display: "grid", gap: 12 }}>
               <FormField label={way === "recovery" ? t("step.recovery") : step?.sentTo ? t("confirm.emailCode", { email: step.sentTo }) : t("confirm.fromApp")}>

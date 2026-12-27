@@ -219,7 +219,7 @@ describe("screens render", () => {
     const verify = tr.calls.find((c) => c[1] === "/v1/me/passkeys/pk-1/verify");
     expect(verify[2].credential.id).toBe("cred-1");
     expect(verify[2].credential.response.attestationObject).toBe("YXR0");
-    expect(el.textContent).toContain("From now on it is your second step");
+    expect(el.textContent).toContain("You can use it to sign in.");
     expect(document.body.textContent).not.toContain("Confirm it's you");
   });
 
@@ -408,10 +408,10 @@ describe("screens render", () => {
     const routes = { "/v1/me/tokens": [{ id: "t1", name: "Script", orgId: "o1", permissions: [] }], "/v1/me/orgs": [{ id: "o1", name: "Shop" }] };
     const el = await render(<QAuthScreens transport={fakeTransport(routes)}><MyTokens /></QAuthScreens>);
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "New token")).toBe(false);
-    expect(el.textContent).toContain("new tokens are made in qAuth's own My account");
+    expect(el.textContent).toContain("new tokens are not made in this app");
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Revoke")).toBe(true);
     const ar = await render(<QAuthScreens transport={fakeTransport(routes)} locale="ar"><MyTokens /></QAuthScreens>);
-    expect(ar.textContent).toContain("لحمايتك، تُنشأ الرموز الجديدة");
+    expect(ar.textContent).toContain("لحمايتك، لا تُنشأ الرموز الجديدة");
   });
 
   it("MyTokens makes a personal token from the person's own permissions, a group ticking all of them", async () => {

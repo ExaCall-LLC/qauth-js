@@ -359,7 +359,7 @@ describe("the access list", () => {
     await wait();
     await click(button(lastDialog(), "Save conditions"));
     await wait();
-    expect(lastDialog().textContent).toContain("Conditions are turned off on this qAuth for now.");
+    expect(lastDialog().textContent).toContain("Conditions are turned off for now.");
     expect(lastDialog().textContent).not.toContain("switched off");
     expect(button(el, "Give access")).toBeTruthy(); // not a reason to lock the screen
   });
@@ -607,7 +607,7 @@ describe("give access", () => {
       ["ESCALATION", "You may not give that role", 403, "You can give or take only roles you hold on this record or above it."],
       ["SUBJECT_NOT_MEMBER", "not a member", 409, "This person or key isn't part of this organization, so they can't get access to its records."],
       ["ROLE_NOT_ALLOWED_ON_TYPE", "\"Owner\" can't be given on a project. A project takes: Admin, Builder, Viewer.", 409, "Owner can't be given on a project. Pick one of the roles a project takes."],
-      ["RECORD_NOT_FOUND", "No such record", 404, "This project isn't known to qAuth yet. The app registers it first."],
+      ["RECORD_NOT_FOUND", "No such record", 404, "This project isn't known yet. The app registers it first."],
     ];
     for (const [code, msg, status, words] of cases) {
       const { d } = await giveWith(refuse(code, msg, status));
@@ -784,7 +784,7 @@ describe("what the caller may give (meta.giving)", () => {
     expect(d.textContent).toContain("Asia/Riyadh");
     expect(d.textContent).toContain("You can give it within these limits or narrower.");
     expect(d.textContent).toContain("At most yours");
-    expect(d.textContent).toContain("qAuth adds your own rule to the new one: attrs.region == 'SA'");
+    expect(d.textContent).toContain("Your own rule is added to the new one: attrs.region == 'SA'");
     const [, until] = d.querySelectorAll('input[type="datetime-local"]'); // open without a click
     expect(until.value).not.toBe("");
     expect([...d.querySelectorAll('input[type="time"]')].map((i) => i.value)).toEqual(["08:00", "18:00"]);

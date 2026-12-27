@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Alert, Badge, Button, Collapsible, Combobox, Dialog, EmptyState, FormField, RadioGroup, SegmentedControl, Table, Textarea, TextInput, type UiColumn } from "@isdlc.ai/ui";
+import { Alert, Badge, Button, Collapsible, Combobox, Dialog, EmptyState, FormField, RadioGroup, SegmentedControl, Table, type UiColumn } from "@isdlc.ai/ui";
+import { Textarea, TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useReturnFocus } from "./focus.js";
@@ -312,7 +313,7 @@ function GiveAccess({ orgId, app, type, name, roles: given, giving, rows, give, 
           </FormField>
         ) : (
           <FormField label={t(kind === "user" ? "rec.give.whoPerson" : "rec.give.whoKey")}>
-            <Combobox value={subjectId} onValueChange={setSubjectId} options={options} placeholder={t("rec.give.pick")} searchText={t("rec.give.search")} emptyText={t(list.loading ? "rec.give.loading" : "rec.give.noMatch")} />
+            <Combobox contentClassName="qauth-touch" value={subjectId} onValueChange={setSubjectId} options={options} placeholder={t("rec.give.pick")} searchText={t("rec.give.search")} emptyText={t(list.loading ? "rec.give.loading" : "rec.give.noMatch")} />
           </FormField>
         )}
         {choices.length ? (

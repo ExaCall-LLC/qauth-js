@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
+import { Alert, Badge, Button, Checkbox, Dialog, EmptyState, FormField, Select, Table, type UiColumn } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useReturnFocus } from "./focus.js";

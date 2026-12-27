@@ -1,7 +1,9 @@
 import { useReturnFocus } from "./focus.js";
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog } from "@isdlc.ai/ui";
 import { createTransport, ScreenError, type Transport } from "./transport.js";
+import { dismissEndNotice, useEndNotice } from "./endNotice.js";
+import { touchStyle } from "./fields.js";
 import { translator, type Locale, type MessageKey, type T } from "./i18n.js";
 
 interface Ctx {
@@ -9,6 +11,8 @@ interface Ctx {
   t: T;
   locale: Locale;
   onSignInAgain?: () => void;
+  /** The same calls without opening the "signed out" window: for a watcher that says it itself. */
+  quiet: Transport;
 }
 const C = createContext<Ctx | null>(null);
 
@@ -22,31 +26,54 @@ export interface QAuthScreensProps {
   transport?: Transport;
   /**
    * Sends the person to sign in again (your app's sign-in). When a call
-   * answers 401 SESSION_ENDED (the token's sign-in is over) the screens say
-   * so and offer this. qAuth asks for no new sign-in before a change.
+   * answers 401 SESSION_ENDED or UNAUTHORIZED (the sign-in is over, or the
+   * token is no longer valid) the screens say so and offer this; so they do
+   * where a second step can't be asked on the page. Called only when the
+   * person presses the button.
    */
   onSignInAgain?: () => void;
+  /**
+   * The "You were signed out" window. Default true; false when your app says
+   * it in a window of its own: then pass `onEnded` and show it there, or the
+   * person is told nothing (the screens' dialogs just close).
+   */
+  endedNotice?: boolean;
+  /**
+   * A call said the sign-in is over (401). With `endedNotice={false}` your app
+   * shows its own notice now, with a way to sign in. May be called more than once.
+   * Answer (or resolve) false when you find the sign-in is still there: the
+   * call then shows its own error, and nothing is closed or said.
+   */
+  onEnded?: () => void | boolean | Promise<void | boolean>;
   children: ReactNode;
 }
 
 /** Wrap the screens once; they talk to your backend's proxy. */
-export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, transport, onSignInAgain, children }: QAuthScreensProps) {
+export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, transport, onSignInAgain, endedNotice = true, onEnded, children }: QAuthScreensProps) {
   // the callback by reference: a new arrow on each render never rebuilds the transport (or reloads the screens)
   const signIn = useRef(onSignInAgain);
   signIn.current = onSignInAgain;
   const hasSignIn = !!onSignInAgain;
   const [ended, setEnded] = useState(false);
-  useReturnFocus(ended);
+  const told = useRef(onEnded);
+  told.current = onEnded;
+  const { mine } = useEndNotice(ended && endedNotice, 1, () => setEnded(false)); // setEnded never changes
+  useReturnFocus(mine);
+  useEffect(touchStyle, []);
   const value = useMemo(() => {
     const t = translator(locale, messages);
-    return { api: plainAnswers(transport ?? createTransport(basePath, undefined, locale), t, () => setEnded(true)), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
+    const raw = transport ?? createTransport(basePath, undefined, locale);
+    return { api: plainAnswers(raw, t, async () => {
+      if ((await told.current?.()) === false) return false;
+      setEnded(true);
+    }), quiet: plainAnswers(raw, t, () => undefined), t, locale, onSignInAgain: hasSignIn ? () => signIn.current?.() : undefined };
   }, [basePath, locale, messages, transport, hasSignIn]);
   return (
     <C.Provider value={value}>
       <div dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
         {children}
-        <Dialog open={ended} onOpenChange={(o) => { if (!o) setEnded(false); }} title={value.t("ended.title")}
-          footer={value.onSignInAgain ? <Button variant="primary" onClick={() => { setEnded(false); value.onSignInAgain?.(); }}>{value.t("ended.signIn")}</Button> : null}>
+        <Dialog open={mine} onOpenChange={(o) => { if (!o) dismissEndNotice(); }} title={value.t("ended.title")}
+          footer={value.onSignInAgain ? <Button variant="primary" onClick={() => { dismissEndNotice(); value.onSignInAgain?.(); }}>{value.t("ended.signIn")}</Button> : null}>
           <p style={{ margin: 0 }}>{value.t("ended.body")}</p>
         </Dialog>
       </div>
@@ -56,21 +83,23 @@ export function QAuthScreens({ basePath = "/qauth", locale = "en", messages, tra
 
 export function useScreens(): Ctx {
   const c = useContext(C);
-  if (!c) throw new Error("Wrap qAuth screens in <QAuthScreens>.");
+  if (!c) throw new Error("Wrap these screens in <QAuthScreens>.");
   return c;
 }
 
 /**
  * qAuth's two plain answers, said in the screens' own words on every screen:
- * 401 SESSION_ENDED (the token's sign-in is over: `onEnded` opens the "sign in
- * again" offer) and 403 TOKEN_NEEDS_CLIENT (a security change with a token
+ * an ended sign-in (401 SESSION_ENDED, or 401 UNAUTHORIZED for a token that is
+ * no longer valid: `onEnded` opens the "sign in again" offer; other 401 codes
+ * are answers of their own) and 403 TOKEN_NEEDS_CLIENT (a security change with a token
  * that names no client). qAuth asks for nothing else before an action.
  */
-export function plainAnswers(api: Transport, t: T, onEnded: () => void): Transport {
-  const plain = (e: unknown): never => {
-    if (e instanceof ScreenError && e.code === "SESSION_ENDED") {
-      onEnded();
-      throw new ScreenError(e.status, e.code, t("ended.body"), e.data);
+export function plainAnswers(api: Transport, t: T, onEnded: () => unknown): Transport {
+  const plain = async (e: unknown): Promise<never> => {
+    if (e instanceof ScreenError && e.status === 401 && (e.code === "SESSION_ENDED" || e.code === "UNAUTHORIZED")) {
+      // a host that can't tell (it threw) leaves it ended
+      if ((await Promise.resolve(onEnded()).catch(() => true)) === false) throw e;
+      throw new ScreenError(e.status, "SESSION_ENDED", t("ended.body"), e.data); // one code for the dialogs to close on
     }
     if (e instanceof ScreenError && e.code === "TOKEN_NEEDS_CLIENT") throw new ScreenError(e.status, e.code, t("needsClient.body"), e.data);
     throw e;

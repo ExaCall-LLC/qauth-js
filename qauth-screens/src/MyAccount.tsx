@@ -1,7 +1,8 @@
 import { useReturnFocus } from "./focus.js";
 import { useEffect, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
-import { Alert, Badge, Button, Dialog, FormField, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
+import { Alert, Badge, Button, Dialog, FormField, Table, type UiColumn } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useColumns } from "./columns.js";
@@ -64,10 +65,18 @@ export interface MyAccountProps {
 
 /** The signed-in person's account: password, second steps, recovery codes, sessions. */
 export function MyAccount({ title, sessions = true, activity = true, tokens = true, createTokens = false, onAddPasskey, children }: MyAccountProps = {}) {
-  const { t } = useScreens();
+  const { t, onSignInAgain } = useScreens();
   const sec = useLoad<Security>("/v1/me/security");
   if (sec.loading && !sec.data) return <p>{t("common.loading")}</p>;
-  if (sec.error || !sec.data) return <Alert tone="danger">{sec.error}</Alert>;
+  if (sec.error || !sec.data) {
+    return (
+      <div style={{ display: "grid", gap: 8, justifyItems: "start" }}>
+        <Alert tone="danger">{sec.error}</Alert>
+        {/* signed out: the way on stays on the page after the window is closed */}
+        {sec.status === 401 && sec.error === t("ended.body") && onSignInAgain ? <Button variant="primary" onClick={onSignInAgain}>{t("ended.signIn")}</Button> : null}
+      </div>
+    );
+  }
   const s = sec.data;
   const heading = title === undefined ? t("account.title") : title;
   return (
@@ -373,7 +382,7 @@ function RecoverySection({ left, reload }: { left: number; reload: () => Promise
 }
 
 function SessionsSection() {
-  const { t, api, locale } = useScreens();
+  const { t, api, locale, onSignInAgain } = useScreens();
   const list = useLoad<Session[]>("/v1/me/sessions");
   const [msg, setMsg] = useState<Msg>(null);
   // from your app qAuth lists only this app's own sessions, and counts the person's others (EXA-1095)
@@ -397,7 +406,9 @@ function SessionsSection() {
   return (
     <Section title={t("account.sessions")} hint={t("account.endAllHint")}>
       <Note msg={msg} />
-      <Table<Session> data={list.data ?? []} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
+      {list.status === 401 && list.error ? <Note msg={{ tone: "danger", text: list.error }} /> : null}
+      {list.status === 401 && list.error === t("ended.body") && onSignInAgain ? <div><Button variant="primary" onClick={onSignInAgain}>{t("ended.signIn")}</Button></div> : null}
+      <Table<Session> data={list.status === 401 ? [] : (list.data ?? [])} columns={cols} getRowId={(r) => r.id} loading={list.loading} />
       {others > 0 ? <Alert tone="info">{t("account.otherSessions", { n: others })}</Alert> : null}
       <div><Button variant="ghost" onClick={() => void once(endAll)} disabled={busy}>{t("account.endAll")}</Button></div>
     </Section>

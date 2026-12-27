@@ -15,13 +15,13 @@ export const keysEn = {
   "okeys.allows.other.one": "1 other power", "okeys.allows.other.other": "{n} other powers", "okeys.allows.other.zero": "{n} other powers", "okeys.allows.other.two": "{n} other powers", "okeys.allows.other.few": "{n} other powers", "okeys.allows.other.many": "{n} other powers",
   "okeys.perms": "What the key can do", "okeys.permsNone": "This app's API has no permissions you can give.",
   "okeys.expires": "Key ends in", "okeys.days": "{n} days", "okeys.expiresHint": "The longest it may last is {n} days.", "okeys.expiresHintNever": "It may last up to {n} days, or never end.", "okeys.never": "Never",
-  "okeys.group.org": "Organization (qAuth)", "okeys.notHeld": "you don't hold this yourself",
+  "okeys.group.org": "Organization management", "okeys.notHeld": "you don't hold this yourself",
   "okeys.create": "Create key", "okeys.created": "Key created. Copy it now: it is not shown again.", "okeys.copyHint": "Store it in your server's secrets. Anyone who has it can use it.",
   "okeys.revokeTitle": "Revoke {name}?", "okeys.revokeBody": "The key stops at once. Servers that use it get refused.", "okeys.revoke": "Revoke",
   "okeys.madeElsewhere": "Made in the Console or another app: revoke it there.",
   "okeys.err.signedOut": "You are signed out. Sign in again, then try again.", "okeys.err.forbidden": "You can't do this. Only an Owner or Admin of the organization can, and only with rights you hold yourself.",
   "okeys.err.gone": "This key is no longer there. Reload the list.", "okeys.err.conflict": "This changed in the meantime. Reload the list and try again.",
-  "okeys.err.refused": "qAuth refused this request. Check the name, the permissions and the end date.", "okeys.err.other": "Something went wrong. Try again in a moment.",
+  "okeys.err.refused": "This request was refused. Check the name, the permissions and the end date.", "okeys.err.other": "Something went wrong. Try again in a moment.",
 } as const;
 
 export const keysAr = {
@@ -37,11 +37,11 @@ export const keysAr = {
   "okeys.allows.other.one": "صلاحية أخرى", "okeys.allows.other.other": "{n} صلاحية أخرى", "okeys.allows.other.zero": "{n} صلاحية أخرى", "okeys.allows.other.two": "صلاحيتان أخريان", "okeys.allows.other.few": "{n} صلاحيات أخرى", "okeys.allows.other.many": "{n} صلاحية أخرى",
   "okeys.perms": "ما يستطيع المفتاح فعله", "okeys.permsNone": "ليس في واجهة هذا التطبيق صلاحيات تستطيع منحها.",
   "okeys.expires": "ينتهي المفتاح بعد", "okeys.days": "{n} يومًا", "okeys.expiresHint": "أطول مدة له {n} يومًا.", "okeys.expiresHintNever": "قد يدوم حتى {n} يومًا، أو لا ينتهي أبدًا.", "okeys.never": "لا ينتهي أبدًا",
-  "okeys.group.org": "المؤسسة (qAuth)", "okeys.notHeld": "لا تملكها بنفسك",
+  "okeys.group.org": "إدارة المؤسسة", "okeys.notHeld": "لا تملكها بنفسك",
   "okeys.create": "إنشاء المفتاح", "okeys.created": "أُنشئ المفتاح. انسخه الآن: لن يُعرض مرة أخرى.", "okeys.copyHint": "احفظه في أسرار خادمك. كل من يملكه يستطيع استخدامه.",
   "okeys.revokeTitle": "هل تلغي {name}؟", "okeys.revokeBody": "يتوقف المفتاح فورًا. تُرفض الخوادم التي تستخدمه.", "okeys.revoke": "إلغاء",
   "okeys.madeElsewhere": "أُنشئ في لوحة التحكم أو في تطبيق آخر: ألغِه هناك.",
   "okeys.err.signedOut": "لقد سُجّل خروجك. سجّل الدخول مجددًا ثم أعد المحاولة.", "okeys.err.forbidden": "لا يمكنك فعل هذا. لا يفعله إلا مالك المنظمة أو مسؤولها، وبصلاحيات تملكها أنت.",
   "okeys.err.gone": "هذا المفتاح لم يعد موجودًا. أعد تحميل القائمة.", "okeys.err.conflict": "تغيّر هذا في الأثناء. أعد تحميل القائمة وحاول مجددًا.",
-  "okeys.err.refused": "رفض qAuth هذا الطلب. تحقق من الاسم والصلاحيات وتاريخ الانتهاء.", "okeys.err.other": "حدث خطأ. حاول مجددًا بعد قليل.",
+  "okeys.err.refused": "رُفض هذا الطلب. تحقق من الاسم والصلاحيات وتاريخ الانتهاء.", "okeys.err.other": "حدث خطأ. حاول مجددًا بعد قليل.",
 } as const;

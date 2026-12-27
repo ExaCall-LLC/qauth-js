@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@isdlc.ai/ui";
 import { watchIdle, type IdleWarning as Warning, type IdleWatch, type SessionEnd, type SessionState } from "@isdlc.ai/qauth";
 import { useScreens } from "./context.js";
+import { useEndNotice } from "./endNotice.js";
 import type { MessageKey } from "./i18n.js";
 
 export interface IdleWarningProps {
@@ -45,7 +46,7 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
  * closed; this only makes the end visible and avoidable.
  */
 export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAfterSeconds = 3, warnSeconds = 60, pollSeconds }: IdleWarningProps) {
-  const { t, api } = useScreens();
+  const { t, quiet: api } = useScreens(); // its own notice says the end
   const [warn, setWarn] = useState<Warning | null>(null);
   useReturnFocus(!!warn);
   const [over, setOver] = useState<SessionEnd | null>(null);
@@ -86,7 +87,10 @@ export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAft
     return () => clearTimeout(id);
   }, [over, returnAfterSeconds]);
 
+  const notice = useEndNotice(!!over && !!onSignIn, 2);
+
   if (over && onSignIn) {
+    if (!notice.mine) return null;
     return (
       <Dialog
         open
@@ -99,7 +103,7 @@ export function IdleWarning({ sessionId, onEnded, onSignOut, onSignIn, returnAft
       />
     );
   }
-  if (!warn) return null;
+  if (!warn || notice.any) return null; // never two windows
   const idle = warn.reason === "idle";
   return (
     <Dialog

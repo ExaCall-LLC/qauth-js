@@ -95,3 +95,14 @@ test("qauthProxy passes the browser's language on, and sends none when the brows
   assert.equal(seen[0]["accept-language"], "ar");
   assert.equal("accept-language" in seen[1], false);
 });
+
+test("qauthProxy tells qAuth which page a change is for, so it offers only ways that work there (EXA-2621)", async () => {
+  const seen = [];
+  const proxy = qauthProxy({ baseUrl: "https://q.test", mount: "/qauth", accessToken: () => "t",
+    fetch: async (url, init) => { seen.push(init.headers); return new Response("{}", { headers: { "content-type": "application/json" } }); } });
+  await proxy(new Request("https://app.test/qauth/v1/me/authenticator", { method: "DELETE", headers: { "x-qauth-request": "1", origin: "https://app.test" } }));
+  await proxy(new Request("https://app.test/qauth/v1/me/security", { headers: { "x-qauth-page-origin": "https://forged.test" } }));
+  assert.equal(seen[0]["x-qauth-page-origin"], "https://app.test");
+  assert.equal("origin" in seen[0], false);
+  assert.equal("x-qauth-page-origin" in seen[1], false);
+});

@@ -1,10 +1,11 @@
 import { useReturnFocus } from "./focus.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Card, Dialog, FormField, TextInput } from "@isdlc.ai/ui";
+import { Alert, Button, Card, Dialog, FormField } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { useReload } from "./reload.js";
 import { ScreenError } from "./transport.js";
-import { useStep } from "./StepCheck.js";
+import { ended, useStep } from "./StepCheck.js";
 import { useOnce } from "./once.js";
 
 export type Msg = { tone: "success" | "danger"; text: string } | null;
@@ -128,6 +129,7 @@ function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?:
             } catch (e2) {
               // no dialog left to say it in: the caller is told (it is not a cancellation)
               if (gone()) return reject(e2);
+              if (ended(e2)) return setState(null), resolve(undefined); // the "signed out" window says it
               const again = emailCheckOf(e2);
               if (again !== null) {
                 setState((st) => (st ? { ...st, emailCheck: again } : st));
@@ -170,7 +172,7 @@ function useEmailCheck(): { confirm: <T>(run: (p?: Proof) => Promise<T>, title?:
         if (r.waived) setWaived(true);
         else setSentTo(r.codeSentTo ?? "");
       } catch (e) {
-        if (opened.current === mine) setErr((e as Error).message);
+        if (opened.current === mine) ended(e) ? setState(null) : setErr((e as Error).message);
       } finally {
         if (opened.current === mine) setBusy(false);
       }

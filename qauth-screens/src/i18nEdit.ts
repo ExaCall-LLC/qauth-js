@@ -15,7 +15,7 @@ export const keyEditEn = {
   "kedit.offTitle": "Switch off {name}?", "kedit.offBody": "It is refused on every use until you switch it on. Its secret, permissions and end date stay as they are.",
   "kedit.onTitle": "Switch on {name}?", "kedit.onBody": "Whoever holds its secret can use it again, with the permissions it has now, until its end date. Switch it on only if you know where the secret is.",
   "kedit.onPaused": "The system paused it too. Switching it on does not resume it.",
-  "kedit.mineOnly": "Editing and switching off are in qAuth's own My account.",
+  "kedit.mineOnly": "Editing and switching off are not available in this app.",
   "kedit.err.expired": "It has ended, so its end date can't be moved. Make a new one.",
 } as const;
 
@@ -32,6 +32,6 @@ export const keyEditAr = {
   "kedit.offTitle": "هل توقف {name}؟", "kedit.offBody": "يُرفض عند كل استخدام إلى أن تشغّله. يبقى سرّه وصلاحياته وتاريخ انتهائه كما هي.",
   "kedit.onTitle": "هل تشغّل {name}؟", "kedit.onBody": "كل من يملك سرّه يستطيع استخدامه من جديد، بالصلاحيات التي فيه الآن حتى تاريخ انتهائه. شغّله فقط إن كنت تعرف أين السرّ.",
   "kedit.onPaused": "أوقفه النظام مؤقتًا أيضًا. تشغيله لا يستأنفه.",
-  "kedit.mineOnly": "التعديل والإيقاف في صفحة حسابي الخاصة بـ qAuth.",
+  "kedit.mineOnly": "التعديل والإيقاف غير متاحين في هذا التطبيق.",
   "kedit.err.expired": "انتهى، فلا يمكن تحريك تاريخ انتهائه. أنشئ واحدًا جديدًا.",
 } as const;

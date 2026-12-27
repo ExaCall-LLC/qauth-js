@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Alert, Button, Checkbox, Dialog, FormField, Select, TextInput } from "@isdlc.ai/ui";
+import { Alert, Button, Checkbox, Dialog, FormField, Select } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { Note, Section, useLoad, type Msg } from "./shared.js";

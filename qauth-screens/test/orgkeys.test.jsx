@@ -216,7 +216,7 @@ describe("the organization's API keys", () => {
     await wait();
     let d = lastDialog();
     const legends = [...d.querySelectorAll("legend")].map((l) => l.textContent);
-    expect(legends).toEqual(["Portal", "qPhone", "Organization (qAuth)"]);
+    expect(legends).toEqual(["Portal", "qPhone", "Organization management"]);
     for (const s of ["Jobs", "Calls", "People", "Run jobs", "Read calls", "Invite people"]) expect(d.textContent).toContain(s);
     // what the person doesn't hold is shown but can't be ticked
     const roles = [...d.querySelectorAll("label")].find((l) => l.textContent.includes("Define roles"));

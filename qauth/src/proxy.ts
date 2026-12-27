@@ -68,6 +68,9 @@ export function qauthProxy(o: ProxyOptions): (req: Request) => Promise<Response>
     const language = req.headers.get("accept-language"); // qAuth writes its texts in it
     if (language) headers["accept-language"] = language;
     let body: string | undefined;
+    // which page a change is for: qAuth then offers only second steps that work there
+    const page = method === "GET" ? null : req.headers.get("origin");
+    if (page) headers["x-qauth-page-origin"] = page;
     if (method !== "GET") {
       body = await req.text();
       if (body) headers["content-type"] = "application/json";

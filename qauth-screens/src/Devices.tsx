@@ -1,6 +1,7 @@
 import { useReturnFocus } from "./focus.js";
 import { useEffect, useState } from "react";
-import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Switch, Table, TextInput, type UiColumn } from "@isdlc.ai/ui";
+import { Alert, Badge, Button, Checkbox, Dialog, FormField, Select, Switch, Table, type UiColumn } from "@isdlc.ai/ui";
+import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
 import { scopeOf } from "./scope.js";
 import { useColumns } from "./columns.js";
