@@ -5,7 +5,7 @@
  * link to the window (opener) is all it needs: nothing is put in an address,
  * nothing is framed, and nothing from another address is loaded into the page.
  */
-export type PopupOutcome = "done" | "not_done" | "closed" | "unready" | "timeout";
+export type PopupOutcome = "done" | "not_done" | "closed" | "unready" | "cut" | "timeout";
 
 /** Opens the window. Call it in the press itself, or a blocker stops it (null). */
 export const openStepPopup = (): Window | null => {
@@ -16,16 +16,44 @@ export const openStepPopup = (): Window | null => {
 
 /** How long the window has to ask for its step, and the step's own life. */
 const READY_MS = 30_000;
+// closed this soon without a word: the browser cut the link (the host page\'s Cross-Origin-Opener-Policy), so
+// trying again can\'t work. A person rarely closes a window that is still loading.
+const CUT_MS = 5_000;
 const TOTAL_MS = 5 * 60_000;
+
+/**
+ * The window is sent only to qAuth's pop-up: https (http on this machine), no
+ * user name or password, the pop-up's own path, on the passkey's host (rpId) or
+ * a host under it. Both values come from qAuth's answers, so the host check
+ * limits mistakes, not a server that was taken over. A `javascript:` address from a
+ * server would otherwise run in this page's origin (`new URL` accepts it).
+ */
+function popupAddress(raw: unknown, rpId: unknown): string | null {
+  try {
+    const u = new URL(String(raw));
+    const secure = u.protocol === "https:" || (u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname));
+    // whole labels: evil-id.example is not under id.example
+    const ours = typeof rpId === "string" && rpId !== "" && (u.hostname === rpId || u.hostname.endsWith(`.${rpId}`));
+    return secure && ours && !u.username && !u.password && u.pathname === "/ui/passkeys/confirm" ? u.origin + u.pathname : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Sends the window to the pop-up and waits. "unready": it closed, or never
  * asked for its step (also a host page whose Cross-Origin-Opener-Policy cut
  * the link: the window then reads as closed at once).
  */
-export function waitForStepPopup(w: Window, popupUrl: string, step: string, lang: string): { done: Promise<PopupOutcome>; stop: () => void } {
-  const home = new URL(popupUrl).origin;
+export function waitForStepPopup(w: Window, popupUrl: string, rpId: string, step: string, lang: string): { done: Promise<PopupOutcome>; stop: () => void } {
+  const address = popupAddress(popupUrl, rpId);
+  if (!address) {
+    w.close();
+    return { done: Promise.resolve<PopupOutcome>("unready"), stop: () => undefined };
+  }
+  const home = new URL(address).origin;
   let stop = () => {};
+  const began = Date.now();
   const done = new Promise<PopupOutcome>((resolve) => {
     let ready = false;
     const finish = (out: PopupOutcome) => {
@@ -46,11 +74,11 @@ export function waitForStepPopup(w: Window, popupUrl: string, step: string, lang
       } else if (d?.type === "qauth.step") finish(d.result === "done" ? "done" : "not_done");
     };
     window.addEventListener("message", heard);
-    const watch = setInterval(() => w.closed && finish(ready ? "closed" : "unready"), 500);
+    const watch = setInterval(() => w.closed && finish(ready ? "closed" : Date.now() - began < CUT_MS ? "cut" : "unready"), 500);
     const early = setTimeout(() => finish("unready"), READY_MS);
     const late = setTimeout(() => finish("timeout"), TOTAL_MS);
     stop = () => finish("closed");
-    w.location.href = `${popupUrl}?lang=${encodeURIComponent(lang)}`;
+    w.location.href = `${address}?lang=${encodeURIComponent(lang)}`;
   });
   return { done, stop: () => stop() };
 }

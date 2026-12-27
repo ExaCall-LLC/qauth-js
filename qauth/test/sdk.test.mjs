@@ -375,8 +375,9 @@ test("my account: security, password, authenticator, recovery codes, sessions: n
   const sec = await me.account.security();
   assert.equal(sec.hasPassword, true);
   assert.equal(sec.authenticator, false);
-  // qAuth asks for no proof (EXA-1384): the new password is enough, `current` is ignored
-  assert.deepEqual(await me.account.changePassword("not the current one", "Brand-new-pass-1!"), { updated: true });
+  // the current password is checked (EXA-2669); no other proof is asked
+  await assert.rejects(me.account.changePassword("not the current one", "Brand-new-pass-1!"), (e) => e.status === 422 && e.code === "CURRENT_PASSWORD_WRONG");
+  assert.deepEqual(await me.account.changePassword("Pass-shop-admin-1!", "Brand-new-pass-1!"), { updated: true });
   const start = await me.account.authenticator.start(); // no password, no code
   assert.match(start.uri, /^otpauth:/);
   await me.account.authenticator.verify("123456");

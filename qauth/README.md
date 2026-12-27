@@ -228,9 +228,9 @@ await org.setSecurity({ mfaRequired: true });
 await org.audit({ limit: 50 });
 
 // My account (the person's own): password, authenticator, phone, recovery codes, sessions.
-// qAuth asks for no proof (password, code, passkey) before a change: your app decides when an action needs a code (codes.send / codes.check).
+// Except the current password when changing it, qAuth asks for no proof (password, code, passkey) before a change: your app decides when an action needs a code (codes.send / codes.check).
 await me.account.security();
-await me.account.changePassword("", next); // the first argument is ignored
+await me.account.changePassword(current, next); // current: their password now ("" if they have none)
 const { uri } = await me.account.authenticator.start();   // show as a QR code
 await me.account.authenticator.verify("123456");
 await me.account.authenticator.remove();
@@ -538,6 +538,8 @@ A "this device" marker in the session list (tokens don't name their session).
 
 ## Changes
 
+- **0.73.3** (2026-12-27): `me.account.changePassword(current, next)` sends `current`: qAuth now checks it (EXA-2669). **Upgrade: earlier versions never send it, so their call is refused (`422 CURRENT_PASSWORD_REQUIRED`) for anyone who has a password.** The signature is unchanged. Nothing removed.
+- **0.73.2** (2026-12-27): `createPasskey` sends its pop-up only to qAuth's own address (https, or http on this machine; no user name; the pop-up's path; the passkey's host); anything else answers `{result: "error"}` (qAuth EXA-2621). Nothing removed.
 - **0.73.1** (2026-12-27): a renewal that fails on qAuth's side is never read as signed out. The forwarder answers 503 `REFRESH_UNAVAILABLE` instead of passing on the API's 401; `qauthProxy` answers 503 instead of failing when `accessToken` cannot renew; a sign-in that returns while qAuth is down answers 503, not `CODE_REFUSED`; `pollDeviceToken` keeps polling while qAuth is unavailable (qAuth EXA-2654). Nothing removed.
 - **0.73.0** (2026-12-27): `pageOrigin` on `qauthProxy` and the backend-for-frontend forwarder, for an app behind a reverse proxy: its fixed public address, told to qAuth as the page a change is for (never build it from the request). Nothing removed.
 - **0.72.2** (2026-12-27): `qauthProxy` and the backend-for-frontend forwarder tell qAuth which page a change is for (`x-qauth-page-origin`), so a passkey is offered only where it can work (qAuth EXA-2621). Nothing removed.

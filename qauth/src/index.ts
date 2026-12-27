@@ -1831,9 +1831,13 @@ export class PersonClient {
      * passkey and token changes, and what an admin did to their account.
      */
     activity: (q: Omit<AuditQuery, "actor" | "target"> = {}): Promise<Page<AuditEntry>> => this.t.list("/v1/me/activity", q as Query),
-    /** `current` is ignored (qAuth asks for no proof); only the new password is sent. */
-    changePassword: (_current: string, next: string): Promise<{ updated: boolean }> =>
-      this.t.call("PUT", "/v1/me/password", { new: next }),
+    /**
+     * `current` is the person's password now; qAuth refuses a missing or wrong one
+     * (`CURRENT_PASSWORD_REQUIRED`, `CURRENT_PASSWORD_WRONG`, then `CURRENT_PASSWORD_TRIES`).
+     * Pass `""` for someone who has no password yet.
+     */
+    changePassword: (current: string, next: string): Promise<{ updated: boolean }> =>
+      this.t.call("PUT", "/v1/me/password", { current, new: next }),
     authenticator: {
       /** Returns the otpauth:// address (show it as a QR code) and its secret. */
       start: (proof: Proof = {}): Promise<{ uri: string; secret: string }> => this.t.call("POST", "/v1/me/authenticator", noProof(proof)),

@@ -188,7 +188,7 @@ export async function createPasskey(o: CreatePasskeyOptions, win: Win = globalTh
     w?.close();
     throw e;
   }
-  if (popup && w && begun.popupUrl) return waitForPopup(o, win, w, begun.popupUrl, begun.ceremony);
+  if (popup && w && begun.popupUrl) return waitForPopup(o, win, w, begun.popupUrl, begun.rpId, begun.ceremony);
   let cred: unknown;
   try {
     cred = await win.navigator.credentials.create({ publicKey: decodeOptions(begun.options) as unknown as PublicKeyCredentialCreationOptions });
@@ -201,13 +201,37 @@ export async function createPasskey(o: CreatePasskeyOptions, win: Win = globalTh
 }
 
 /**
+ * The window is sent only to qAuth's pop-up: https (http on this machine), no
+ * user name or password, the pop-up's own path, on the passkey's host (rpId) or
+ * a host under it. Both values come from qAuth's answers, so the host check
+ * limits mistakes, not a server that was taken over. A `javascript:` address from a
+ * server would otherwise run in this page's origin (`new URL` accepts it).
+ */
+function popupAddress(raw: unknown, rpId: unknown): string | null {
+  try {
+    const u = new URL(String(raw));
+    const secure = u.protocol === "https:" || (u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname));
+    // whole labels: evil-id.example is not under id.example
+    const ours = typeof rpId === "string" && rpId !== "" && (u.hostname === rpId || u.hostname.endsWith(`.${rpId}`));
+    return secure && ours && !u.username && !u.password && u.pathname === "/ui/passkeys/new" ? u.origin + u.pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The pop-up: it asks for the ceremony ("ready"), which goes to the passkey
  * home's origin only, by message (never in its address); its result counts
  * only from the home's origin, sent by the window this call opened.
  */
-function waitForPopup(o: CreatePasskeyOptions, win: Win, w: Window, popupUrl: string, ceremony: string): Promise<CreatedPasskey> {
-  const home = new URL(popupUrl).origin;
-  w.location.href = popupUrl;
+function waitForPopup(o: CreatePasskeyOptions, win: Win, w: Window, popupUrl: unknown, rpId: string, ceremony: string): Promise<CreatedPasskey> {
+  const address = popupAddress(popupUrl, rpId);
+  if (!address) {
+    w.close();
+    return Promise.resolve({ result: "error" });
+  }
+  const home = new URL(address).origin;
+  w.location.href = address;
   return new Promise((resolve) => {
     const done = (r: CreatedPasskey) => {
       win.removeEventListener("message", onMsg as EventListener);

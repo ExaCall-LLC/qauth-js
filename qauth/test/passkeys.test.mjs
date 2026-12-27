@@ -126,3 +126,17 @@ test("pop-up mode never runs the passkey step on this page: the app asks a code"
   assert.deepEqual(calls.map((c) => c.path), ["/v1/me/passkeys/begin"]);
   assert.equal(win.popup.closed, true);
 });
+
+test("the add-a-passkey pop-up is sent only to qAuth's pop-up address (EXA-2621)", async () => {
+  const P = "/ui/passkeys/new";
+  for (const bad of [`javascript:alert(1)//${P}`, "javascript://id.exacall.test/%0Aalert(1)", `data:text/html,x`, `http://id.exacall.test${P}`,
+    `https://u:p@id.exacall.test${P}`, "https://id.exacall.test/ui/passkeys/confirm", `//id.exacall.test${P}`, P,
+    `https://evil.test${P}`, `https://evilid.exacall.test${P}`, `https://id.exacall.test.evil.test${P}`, `https://exacall.test${P}`]) {
+    const { f } = fakeFetch({ "/v1/me/passkeys/begin": [{ status: 200, env: { data: { ceremony: "c", rpId: "id.exacall.test", popupUrl: bad } } }] });
+    const win = fakeWindow({ related: false });
+    const r = await createPasskey({ apiBase: "https://auth.test", accessToken: "t", timeoutMs: 200 }, win, f);
+    assert.deepEqual(r, { result: "error" }, bad);
+    assert.equal(win.popup.location.href, undefined, bad);
+    assert.equal(win.popup.closed, true, bad);
+  }
+});

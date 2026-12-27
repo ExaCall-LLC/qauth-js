@@ -111,12 +111,28 @@ describe("the passkey step in qAuth's pop-up (EXA-2621)", () => {
     expect(said()).toContain("Finish in the window that opened.");
   });
 
-  it("closed before it answered (also a page whose security settings cut the link): says so, not for ever", async () => {
+  // closed within seconds of opening: most often a Cross-Origin-Opener-Policy that cut the window off, but it may be the person
+  for (const [lang, press, text] of [["en", "Use my passkey", "This page can't use the passkey window. Ask your administrator or try again."], ["ar", "استخدم مفتاح المرور", "لا يمكن لهذه الصفحة استخدام نافذة مفتاح المرور. اطلب من المسؤول أو حاول مرة أخرى."]]) {
+    it(`cut off at once (${lang}): says this page can't use the window, ask or try again`, async () => {
+      const tr = world(), p = popup();
+      const { el } = await render(screen(tr, { locale: lang }));
+      await remove(el);
+      await click(button(press));
+      p.w.closed = true;
+      await wait(700);
+      expect(said()).toContain(text);
+    });
+  }
+
+  it("closed later, before it was ready: the retry stays", async () => {
     const tr = world(), p = popup();
-    await toReady(tr);
+    const { el } = await render(screen(tr));
+    await remove(el);
+    vi.useFakeTimers();
+    await act(async () => { button("Use my passkey").click(); await vi.advanceTimersByTimeAsync(6000); });
     p.w.closed = true;
-    await wait(700);
-    expect(said()).toContain("could not answer this page");
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(said()).toContain("could not answer this page. Press the button to try again.");
     expect(button("Use my passkey").disabled).toBe(false);
   });
 
@@ -237,5 +253,35 @@ describe("closed while something is on its way (EXA-2621)", () => {
     const names = p.opened.map((a) => a[1]);
     expect(names[0]).toMatch(/^qauth-step-/);
     expect(names[1]).not.toBe(names[0]);
+  });
+});
+
+// An address from the server is only ever opened when it is the pop-up's: a
+// javascript: one would run in the app's own origin (new URL() takes it).
+describe("the pop-up's address is checked before the window is sent there (EXA-2621)", () => {
+  const P = "/ui/passkeys/confirm";
+  const world2 = (popupUrl, rpId = "id.acme.test") => {
+    const tr = world({ ways: [], passkeyPopup: { rpId } }), send = tr.send;
+    tr.send = async (m, path, b) => (path === "/v1/me/step" ? { way: "passkey", step: "cer-1", popupUrl } : send(m, path, b));
+    return tr;
+  };
+  it.each([
+    "javascript:alert(document.cookie)//" + P, "javascript://id.acme.test/%0Aalert(1)", `data:text/html,x${P}`, `blob:https://id.acme.test${P}`,
+    `http://id.acme.test${P}`, `https://user:pw@id.acme.test${P}`, `https://user@id.acme.test${P}`, "https://id.acme.test/ui/passkeys/new",
+    "https://id.acme.test/", `https://id.acme.test${P}/../evil`, P,
+    // another host than the passkey's: compared by whole labels
+    `https://evil.test${P}`, `https://evilid.acme.test${P}`, `https://id.acme.test.evil.test${P}`, `https://acme.test${P}`, `http://localhost:8080${P}`, `//id.acme.test${P}`, "", undefined,
+  ])("%s: the window is closed and never sent", async (bad) => {
+    const tr = world2(bad), p = popup();
+    await toReady(tr);
+    expect(p.w.location.href).toBe("about:blank");
+    expect(p.w.closed).toBe(true);
+    expect(said()).toContain("The passkey window could not answer this page.");
+    expect(button("Use my passkey").disabled).toBe(false);
+  });
+  it.each([[`https://id.acme.test${P}`], [`https://eu.id.acme.test${P}`], [`http://localhost:8080${P}`, "localhost"], [`http://127.0.0.1:3000${P}`, "127.0.0.1"]])("%s is opened", async (good, rpId) => {
+    const tr = world2(good, rpId), p = popup();
+    await toReady(tr);
+    expect(p.w.location.href).toBe(`${good}?lang=en`);
   });
 });

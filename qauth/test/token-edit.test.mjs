@@ -69,7 +69,7 @@ test("no proof is sent (EXA-1384): password, code and phoneCode never leave; ema
     ["POST", "/v1/me/recovery-codes", { emailCode: "333333" }],
     ["DELETE", "/v1/me/sessions", {}],
     ["DELETE", "/v1/me/devices", {}],
-    ["PUT", "/v1/me/password", { new: "new-pass" }],
+    ["PUT", "/v1/me/password", { current: "old", new: "new-pass" }],
   ]);
   // keys and tokens: the old fields stay out of the body too
   await new QAuth({ baseUrl: "https://qauth.test", fetch: q.fetch }).as("tok").tokens.create({ orgId: "o1", name: "x", permissions: ["p"], ...legacy });

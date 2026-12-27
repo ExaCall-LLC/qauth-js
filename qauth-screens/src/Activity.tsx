@@ -130,6 +130,7 @@ const ADMIN = /^(agent|agent-access|agent-clients|agent-exchange|agent-keys|agen
 /** A change qAuth asked something for first keeps its own name (whatever was tried is named) and says why it was not done. */
 const NOT_DONE: Partial<Record<string, MessageKey>> = {
   STEP_NEEDED: "activity.notDoneStep", CODE_NEEDED: "activity.notDoneCode", EMAIL_CHECK_NEEDED: "activity.notDoneCode",
+  CURRENT_PASSWORD_REQUIRED: "activity.notDonePassword", CURRENT_PASSWORD_WRONG: "activity.notDonePassword", CURRENT_PASSWORD_TRIES: "activity.notDonePassword",
 };
 /** Alerts qAuth keeps as "failed": what they name did happen. */
 const ALERTS = ["accounts.second_steps.reset_unnotified", "accounts.second_steps.reenrol_unchecked"];

@@ -43,7 +43,7 @@ export function stepWaysOf(e: unknown): string[] | null {
 
 /** What the pop-up's end is said as. */
 const POPUP_SAID: Record<Exclude<PopupOutcome, "done">, MessageKey> = {
-  not_done: "step.passkeyFailed", closed: "step.popupClosed", unready: "step.popupUnready", timeout: "step.popupTimeout",
+  not_done: "step.passkeyFailed", closed: "step.popupClosed", unready: "step.popupUnready", cut: "step.popupCut", timeout: "step.popupTimeout",
 };
 
 /** The host of qAuth's pop-up for the passkey step, when the refusal offers one (`data.passkeyPopup`). */
@@ -141,7 +141,7 @@ export function useStep(): { through: <T>(run: () => Promise<T>) => Promise<T | 
       try {
         const s = await api.send<{ step: string; popupUrl: string }>("POST", "/v1/me/step", { way: "passkey", popup: true, origin: window.location.origin });
         if (closed()) return void w.close();
-        const asked = waitForStepPopup(w, s.popupUrl, s.step, locale);
+        const asked = waitForStepPopup(w, s.popupUrl, open?.popup ?? "", s.step, locale);
         stopPopup.current = asked.stop;
         const out = await asked.done;
         if (closed()) return;

@@ -1,9 +1,10 @@
 import { useReturnFocus } from "./focus.js";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import QRCode from "qrcode";
 import { Alert, Badge, Button, Dialog, FormField, Table, type UiColumn } from "@isdlc.ai/ui";
 import { TextInput } from "./fields.js";
 import { useScreens } from "./context.js";
+import { ScreenError } from "./transport.js";
 import { scopeOf } from "./scope.js";
 import { useColumns } from "./columns.js";
 import type { MessageKey } from "./i18n.js";
@@ -87,7 +88,7 @@ export function MyAccount({ title, sessions = true, activity = true, tokens = tr
       <p style={{ margin: 0, opacity: 0.75 }}>{s.email}</p>
       {children}
       <MyHandovers />
-      {s.companyManaged ? <Alert tone="info">{t("account.company")}</Alert> : <PasswordSection />}
+      {s.companyManaged ? <Alert tone="info">{t("account.company")}</Alert> : <PasswordSection has={s.hasPassword} reload={sec.reload} />}
       {s.offered.authenticator || s.authenticator ? <AuthenticatorSection on={s.authenticator} reload={sec.reload} /> : null}
       {s.offered.phone || s.phone || s.phonePending ? <PhoneSection phone={s.phone} pending={s.phonePending} canEdit={s.offered.phoneEdit !== false} reload={sec.reload} /> : null}
       {s.ways && s.ways.some((w) => w.status === "ready") ? <WaysSection ways={s.ways} reload={sec.reload} /> : null}
@@ -103,8 +104,17 @@ export function MyAccount({ title, sessions = true, activity = true, tokens = tr
   );
 }
 
-function PasswordSection() {
+/** qAuth's refusals of the current password (EXA-2669), said at its field. */
+const CURRENT_REFUSALS: Record<string, MessageKey> = {
+  CURRENT_PASSWORD_REQUIRED: "account.currentRequired", CURRENT_PASSWORD_WRONG: "account.currentWrong", CURRENT_PASSWORD_TRIES: "account.currentTries",
+};
+
+/** `has`: the person has a password, so the current one is asked. */
+function PasswordSection({ has, reload }: { has: boolean; reload: () => Promise<unknown> }) {
   const { t, api } = useScreens();
+  const [refused, setRefused] = useState<MessageKey | null>(null);
+  // qAuth asked for it after all (a password set since this page was read)
+  const ask = has || refused !== null;
   const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
   const [rep, setRep] = useState("");
@@ -112,22 +122,45 @@ function PasswordSection() {
   const { busy, once } = useOnce();
   const save = async () => {
     if (next !== rep) return setMsg({ tone: "danger", text: t("account.mismatch") });
+    setMsg(null), setRefused(null);
     try {
-      await api.send("PUT", "/v1/me/password", { current: cur, new: next });
+      await api.send("PUT", "/v1/me/password", ask ? { current: cur, new: next } : { new: next });
       setMsg({ tone: "success", text: t("account.changed") });
       setCur(""), setNext(""), setRep("");
+      if (!has) await reload(); // they have one now
     } catch (e) {
-      setMsg({ tone: "danger", text: (e as Error).message });
+      const code = e instanceof ScreenError ? CURRENT_REFUSALS[e.code] : undefined;
+      if (e instanceof ScreenError && e.code === "CHECK_UNAVAILABLE") setMsg({ tone: "danger", text: t("account.unchecked") });
+      else if (code) setRefused(code);
+      else setMsg({ tone: "danger", text: (e as Error).message });
     }
   };
   return (
     <Section title={t("account.password")}>
       <Note msg={msg} />
-      <FormField label={t("account.current")}><TextInput type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" /></FormField>
+      {ask ? <FormField label={t("account.current")} error={refused ? t(refused) : undefined}><TextInput type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" /></FormField> : null}
       <FormField label={t("account.new")}><TextInput type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" /></FormField>
       <FormField label={t("account.repeat")}><TextInput type="password" value={rep} onChange={(e) => setRep(e.target.value)} autoComplete="new-password" /></FormField>
-      <div><Button variant="primary" onClick={() => void once(save)} disabled={busy || !cur || !next}>{t("account.change")}</Button></div>
+      <div><Button variant="primary" onClick={() => void once(save)} disabled={busy || (ask && !cur) || !next}>{t("account.change")}</Button></div>
     </Section>
+  );
+}
+
+/**
+ * A QR code as SVG elements, no image address, so a Content-Security-Policy of `default-src 'self'` shows it.
+ * Black on white with its four-module quiet zone, in any theme and direction.
+ */
+function Qr({ text, label }: { text: string; label: string }) {
+  const { size, data } = QRCode.create(text, { errorCorrectionLevel: "M" }).modules;
+  let d = "";
+  data.forEach((dark, i) => {
+    if (dark) d += `M${(i % size) + 4} ${Math.floor(i / size) + 4}h1v1h-1z`;
+  });
+  return (
+    <svg role="img" aria-label={label} width={192} height={192} viewBox={`0 0 ${size + 8} ${size + 8}`} shapeRendering="crispEdges">
+      <rect width={size + 8} height={size + 8} fill="#fff" />
+      <path d={d} fill="#000" />
+    </svg>
   );
 }
 
@@ -135,13 +168,9 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => Promi
   const { t, api } = useScreens();
   const { confirm, dialog } = useConfirm();
   const [setup, setSetup] = useState<{ uri: string; secret: string } | null>(null);
-  const [qr, setQr] = useState("");
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
   const { busy, once } = useOnce();
-  useEffect(() => {
-    if (setup) void QRCode.toDataURL(setup.uri, { margin: 1, width: 192 }).then(setQr);
-  }, [setup]);
   const start = async () => {
     setMsg(null);
     try {
@@ -175,7 +204,7 @@ function AuthenticatorSection({ on, reload }: { on: boolean; reload: () => Promi
       {setup ? (
         <div style={{ display: "grid", gap: 8 }}>
           <p style={{ margin: 0, fontSize: 14 }}>{t("account.authScan")}</p>
-          {qr ? <img src={qr} alt="" width={192} height={192} /> : null}
+          <Qr text={setup.uri} label={t("account.authQr")} />
           <code style={{ fontSize: 13, wordBreak: "break-all" }}>{t("account.authKey")}: {setup.secret}</code>
           <FormField label={t("account.authCode")}><TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" /></FormField>
           <div><Button variant="primary" onClick={() => void once(verify)} disabled={busy || code.length < 6}>{t("common.continue")}</Button></div>

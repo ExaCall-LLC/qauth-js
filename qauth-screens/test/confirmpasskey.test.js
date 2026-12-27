@@ -33,6 +33,16 @@ function popup({ options = { options: { publicKey: { challenge: "AAAA" } }, appN
 const step = { type: "qauth.step.ceremony", ceremony: "cer-1" };
 
 describe("the passkey step's pop-up", () => {
+  it("cut off from the page that opened it: says it can be closed, and shows no blank account", () => {
+    const p = popup({ opener: false });
+    expect(p.els["pk-nolink"].hidden).toBe(false);
+    expect(p.els["pk-ask"].hidden).toBe(true);
+    expect(p.els["pk-error"]?.hidden ?? true).toBe(true);
+    const page = readFileSync(resolve(__dirname, "../../../internal/login/templates/confirmpasskey.html"), "utf8");
+    expect(page).toMatch(/id="pk-nolink" hidden>\{\{\.T "This window can't reach the page that opened it\. You can close it\."\}\}/);
+    expect(page).toContain('<div id="pk-ask">');
+  });
+
   it("asks its opener for the step, saying nothing else", () => {
     expect(popup().posted).toEqual([[{ type: "qauth.step.ready" }, "*"]]);
   });
@@ -104,9 +114,9 @@ describe("the passkey step's pop-up", () => {
     expect(p.els["pk-noaccount"].hidden).toBe(false);
   });
 
-  it("opened from a link (no opener): an error, and nothing happens", () => {
+  it("opened from a link (no opener): says so, and nothing happens", () => {
     const p = popup({ opener: false });
-    expect(p.els["pk-error"].hidden).toBe(false);
+    expect(p.els["pk-nolink"].hidden).toBe(false);
     expect(p.calls).toEqual([]);
   });
 });
